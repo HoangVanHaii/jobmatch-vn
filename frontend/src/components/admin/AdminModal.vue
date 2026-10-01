@@ -94,9 +94,9 @@ onUnmounted(() => {
           <div
             v-if="open"
             ref="dialogEl"
-            class="relative w-full overflow-hidden rounded-xl shadow-2xl"
+            class="relative flex flex-col w-full rounded-xl shadow-2xl overflow-hidden"
             :class="sizeClass[size ?? 'lg']"
-            style="background-color: var(--admin-surface);"
+            style="background-color: var(--admin-surface); max-height: 90vh;"
             role="dialog"
             aria-modal="true"
           >
@@ -120,7 +120,7 @@ onUnmounted(() => {
             </div>
 
             <!-- Body -->
-            <div class="px-6 py-5">
+            <div class="flex-1 overflow-y-auto px-6 py-5">
               <slot />
             </div>
 

@@ -325,9 +325,9 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
   <aside
     class="flex flex-col transition-[transform,width] duration-300 ease-out"
     :class="[
-      'bg-[var(--admin-bg)]',
+      'bg-white',
       // Positioning
-      'absolute inset-y-0 left-0 z-40 md:sticky md:top-0 md:z-auto',
+      'absolute inset-y-0 left-0 z-40 md:sticky md:top-0 md:z-40',
       // Mobile slide state — shadow-xl khi overlay, shadow mềm khi sticky desktop
       props.mobileOpen
         ? 'translate-x-0 shadow-xl md:transform-none md:shadow-none'
@@ -342,25 +342,24 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
   >
     <!-- Header: logo + ADMIN badge -->
     <div
-      class="relative border-b border-[var(--admin-border)] flex items-center transition-all duration-200"
+      class="relative border-b border-gray-200 flex items-center transition-all duration-200"
       :class="[
         collapsed && !props.mobileOpen ? 'justify-center px-2 py-5' : 'pl-5 pr-3 py-5',
       ]"
     >
       <div v-if="!collapsed || props.mobileOpen" class="min-w-0 flex items-center gap-2">
-        <h1 class="text-base font-bold text-[var(--admin-text-bright)] tracking-tight truncate">
-          JOBMATCH<span class="text-[var(--admin-accent-light)]">VN</span>
+        <h1 class="text-base font-bold text-gray-900 tracking-tight truncate">
+          JOBMATCH<span class="text-indigo-600">VN</span>
         </h1>
         <span
-          class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider text-white"
-          style="background: linear-gradient(135deg, var(--admin-accent) 0%, var(--admin-accent-strong) 100%);"
+          class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider text-white bg-indigo-600"
         >
           Admin
         </span>
       </div>
       <h1
         v-else
-        class="text-base font-bold text-[var(--admin-accent-light)] tracking-tight"
+        class="text-base font-bold text-indigo-600 tracking-tight"
         title="JOBMATCH VN Admin"
       >
         JM
@@ -370,7 +369,7 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
       <button
         v-if="props.mobileOpen"
         type="button"
-        class="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[var(--admin-text-sub)] hover:bg-[var(--admin-bg-soft)] hover:text-[var(--admin-text-bright)] md:hidden"
+        class="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-gray-500 hover:bg-gray-50 hover:text-gray-900 md:hidden"
         title="Đóng menu"
         aria-label="Đóng menu"
         @click="emit('close-mobile')"
@@ -382,7 +381,7 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
       <button
         v-if="!props.mobileOpen"
         type="button"
-        class="absolute top-1/2 -translate-y-1/2 -right-3 z-20 w-6 h-6 bg-[var(--admin-bg)] border border-[var(--admin-border)] rounded-full shadow-sm items-center justify-center text-[var(--admin-text-sub)] hover:text-[var(--admin-text-bright)] hover:bg-[var(--admin-bg-soft)] transition hidden md:flex"
+        class="absolute top-1/2 -translate-y-1/2 -right-3 z-20 w-6 h-6 bg-white border border-gray-200 rounded-full shadow-sm items-center justify-center text-gray-500 hover:text-gray-900 hover:bg-gray-50 transition hidden md:flex"
         :title="collapsed ? 'Mở rộng' : 'Thu nhỏ'"
         @click="toggleCollapsed"
       >
@@ -393,13 +392,13 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
 
     <!-- Menu (custom thin scrollbar cho dark theme) -->
     <nav
-      class="flex-1 overflow-y-auto py-4 [&::-webkit-scrollbar]:w-0.5 [&::-webkit-scrollbar]:h-0.5 [&::-webkit-scrollbar-thumb]:bg-[var(--admin-border)] [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-[var(--admin-text-muted)] [scrollbar-width:thin] [scrollbar-color:var(--admin-border)_transparent]"
+      class="flex-1 overflow-y-auto py-4 [&::-webkit-scrollbar]:w-0.5 [&::-webkit-scrollbar]:h-0.5 [&::-webkit-scrollbar-thumb]:bg-gray-300 [&::-webkit-scrollbar-thumb]:rounded-full hover:[&::-webkit-scrollbar-thumb]:bg-gray-400 [scrollbar-width:thin] [scrollbar-color:rgb(209_213_219)_transparent]"
       :class="collapsed ? 'px-2' : 'px-3'"
     >
       <div v-for="group in groups" :key="group.title" class="mb-5 last:mb-0">
         <p
           v-if="!collapsed"
-          class="pl-4 pr-3 mb-2 text-[11px] font-semibold text-[var(--admin-text-muted)] uppercase tracking-wider"
+          class="pl-4 pr-3 mb-2 text-[11px] font-semibold text-gray-500 uppercase tracking-wider"
         >
           {{ group.title }}
         </p>
@@ -409,7 +408,7 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
             <button
               v-if="item.action"
               type="button"
-              class="w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm transition text-left border border-transparent text-[var(--admin-text)] hover:bg-[var(--admin-bg-soft)] hover:text-[var(--admin-text-bright)]"
+              class="w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm transition text-left border border-transparent text-gray-700 hover:bg-gray-50 hover:text-gray-900"
               :class="collapsed ? 'justify-center' : ''"
               :title="collapsed ? item.label : undefined"
               @click="item.action()"
@@ -424,10 +423,10 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
               class="relative flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm transition border"
               :class="[
                 isActive(item)
-                  ? 'bg-[var(--admin-accent-bg)] text-[var(--admin-accent-text)] font-medium border-[var(--admin-accent-border)]'
+                  ? 'bg-primary-50 text-primary-700 font-medium'
                   : item.danger
-                    ? 'text-[var(--admin-danger-light)] border-transparent hover:bg-[var(--admin-danger-soft)] hover:text-[#fca5a5]'
-                    : 'text-[var(--admin-text)] border-transparent hover:bg-[var(--admin-bg-soft)] hover:text-[var(--admin-text-bright)]',
+                    ? 'text-red-600 border-transparent hover:bg-red-50 hover:text-red-700'
+                    : 'text-gray-700 border-transparent hover:bg-gray-50 hover:text-gray-900',
                 collapsed ? 'justify-center' : '',
               ]"
               :title="collapsed ? item.label : undefined"
@@ -437,8 +436,7 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
                    primary trong page content. -->
               <span
                 v-if="isActive(item)"
-                class="absolute inset-y-1 left-0 w-0.5 rounded-r-full"
-                style="background-color: var(--admin-accent);"
+                class="absolute inset-y-1 left-0 w-1 rounded-r-full bg-primary-600"
               />
               <component :is="item.icon" class="w-4 h-4 shrink-0" />
               <span v-if="!collapsed" class="flex-1 truncate">{{ item.label }}</span>
@@ -448,8 +446,8 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
                 v-if="!collapsed && item.badge && badgeCount(item) > 0"
                 class="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md text-[10px] font-bold leading-none"
                 :class="item.badgeTone === 'red'
-                  ? 'bg-[var(--admin-danger-soft-strong)] text-[var(--admin-danger-light)]'
-                  : 'bg-[var(--admin-warn-soft)] text-[var(--admin-warn)]'"
+                  ? 'bg-red-50 text-red-600'
+                  : 'bg-yellow-50 text-yellow-600'"
               >
                 {{ badgeCount(item) > 99 ? '99+' : badgeCount(item) }}
               </span>
@@ -462,28 +460,28 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
     <!-- Footer: account block.
          - Expanded: avatar (40px, QT, indigo) + tên "Quản trị viên" + email + logout icon.
          - Collapsed: avatar 1 hàng, logout icon 1 hàng (xếp dọc). -->
-    <div class="border-t border-[var(--admin-border)]">
+    <div class="border-t border-gray-200">
       <!-- Expanded -->
       <div v-if="!collapsed" class="pl-4 pr-3 py-3">
         <div class="flex items-center gap-2.5">
           <div
             :title="displayName"
-            class="w-10 h-10 rounded-full bg-[var(--admin-accent-bg-strong)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] flex items-center justify-center text-sm font-semibold shrink-0"
+            class="w-10 h-10 rounded-full bg-gray-200 text-gray-600 border border-gray-200 flex items-center justify-center text-sm font-semibold shrink-0"
           >
             {{ initials }}
           </div>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-[var(--admin-text-bright)] truncate leading-tight">
+            <p class="text-sm font-medium text-gray-900 truncate leading-tight">
               {{ displayName }}
             </p>
-            <p class="text-xs text-[var(--admin-text-sub)] truncate leading-tight mt-0.5">
+            <p class="text-xs text-gray-500 truncate leading-tight mt-0.5">
               {{ displayEmail }}
             </p>
           </div>
           <button
             type="button"
             title="Đăng xuất"
-            class="w-8 h-8 rounded-md text-[var(--admin-text-sub)] hover:text-[var(--admin-danger)] hover:bg-[var(--admin-danger-soft)] flex items-center justify-center transition shrink-0"
+            class="w-8 h-8 rounded-md text-gray-500 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition shrink-0"
             @click="openConfirm"
           >
             <LogOut class="w-4 h-4" />
@@ -495,14 +493,14 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
       <div v-else class="px-2 py-3 flex flex-col items-center gap-2">
         <div
           :title="displayName"
-          class="w-10 h-10 rounded-full bg-[var(--admin-accent-bg-strong)] text-[var(--admin-accent-text)] border border-[var(--admin-accent-border)] flex items-center justify-center text-sm font-semibold"
+          class="w-10 h-10 rounded-full bg-gray-200 text-gray-600 border border-gray-200 flex items-center justify-center text-sm font-semibold"
         >
           {{ initials }}
         </div>
         <button
           type="button"
           title="Đăng xuất"
-          class="w-8 h-8 rounded-md text-[var(--admin-text-sub)] hover:text-[var(--admin-danger)] hover:bg-[var(--admin-danger-soft)] flex items-center justify-center transition"
+          class="w-8 h-8 rounded-md text-gray-500 hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition"
           @click="openConfirm"
         >
           <LogOut class="w-4 h-4" />
@@ -551,41 +549,10 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
   </aside>
 </template>
 
-<style>
-/* ============================================================================
- * Admin dark theme tokens
- * Đặt ở :root (không scoped) để mọi element con dùng được qua var(--...).
- * Các token này CHỈ dùng cho AdminSidebar — candidate/employer giữ theme sáng
- * riêng nên không xung đột.
- * ==========================================================================*/
-:root {
-  /* Surfaces */
-  --admin-bg: #14161c;             /* nền sidebar */
-  --admin-bg-soft: #1b1e26;        /* hover row */
-  --admin-border: #262a35;         /* viền */
 
-  /* Text */
-  --admin-text-muted: #5b6070;     /* label nhóm */
-  --admin-text-sub: #8a8f9c;       /* phụ (email, icon inactive) */
-  --admin-text: #c3c7d1;           /* chính */
-  --admin-text-bright: #f2f3f5;    /* nổi bật (tên, hover) */
 
-  /* Accent — indigo */
-  --admin-accent: #6366f1;
-  --admin-accent-light: #818cf8;   /* "VN" + initials */
-  --admin-accent-text: #a5b4fc;    /* active text */
-  --admin-accent-bg: rgba(99, 102, 241, 0.14);
-  --admin-accent-bg-strong: rgba(99, 102, 241, 0.16);  /* avatar nền */
-  --admin-accent-border: rgba(99, 102, 241, 0.35);
 
-  /* Danger — đỏ */
-  --admin-danger: #f04438;
-  --admin-danger-light: #f87171;
-  --admin-danger-soft: rgba(240, 68, 56, 0.10);
-  --admin-danger-soft-strong: rgba(240, 68, 56, 0.15);  /* badge đỏ */
 
-  /* Warning — vàng */
-  --admin-warn: #fbbf24;
-  --admin-warn-soft: rgba(251, 191, 36, 0.15);
-}
-</style>
+
+
+

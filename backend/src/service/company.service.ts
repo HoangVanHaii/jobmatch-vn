@@ -81,13 +81,13 @@ export const companyService = {
   list: async (q: ListCompaniesQuery, viewerRole?: string) => {
     const { search, industry, sizeRange, status, page, limit } = q;
 
-    const effectiveStatus = viewerRole === 'admin' ? (status ?? 'active') : 'active';
+    
 
     const conditions = [];
     if (search) conditions.push(ilike(companies.name, `%${search}%`));
     if (industry) conditions.push(eq(companies.industry, industry));
     if (sizeRange) conditions.push(eq(companies.sizeRange, sizeRange));
-    conditions.push(eq(companies.status, effectiveStatus));
+    if (viewerRole === 'admin') { if (status) conditions.push(eq(companies.status, status)); } else { conditions.push(eq(companies.status, 'active')); }
     const where = and(...conditions);
 
     const offset = (page - 1) * limit;
@@ -226,3 +226,6 @@ export const companyService = {
     return company ?? null;
   },
 };
+
+
+
