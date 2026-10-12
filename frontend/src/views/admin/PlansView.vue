@@ -247,6 +247,13 @@ function getPlanDescription(plan: Plan): string {
   return 'Cung cấp đầy đủ tính năng cần thiết để tuyển dụng hiệu quả.';
 }
 
+function formatPlanDescription(plan: Plan): string {
+  if (typeof plan.description === 'string' && plan.description.trim()) {
+    return plan.description.trim();
+  }
+  return getPlanDescription(plan);
+}
+
 // ============================================================================
 // Modal Tạo / Sửa — port nguyên từ PlansView
 // ============================================================================
@@ -312,7 +319,7 @@ function openEdit(plan: Plan) {
   form.value = {
     code: plan.code,
     name: plan.name,
-    description: plan.description ?? '',
+    description: typeof plan.description === 'string' ? plan.description : (plan.description ? JSON.stringify(plan.description) : ''),
     priceVnd: plan.priceVnd,
     durationDays: String(plan.durationDays),
     isActive: plan.isActive !== false,
@@ -700,7 +707,7 @@ async function reactivate(plan: Plan) {
               <!-- Mô tả — ưu tiên description admin nhập, fallback theo giá/tính năng.
                    min-h 3 dòng (63px) để vùng giá+mô tả thẳng hàng nhau giữa các card -->
               <p class="mb-5 mt-2.5 min-h-[63px] text-[13.5px] leading-[1.55] text-[#536a8d]">
-                {{ plan.description?.trim() || getPlanDescription(plan) }}
+                {{ formatPlanDescription(plan) }}
               </p>
 
               <!-- Quyền lợi — format GIỐNG HỆT card candidate: chỉ liệt kê tính

@@ -504,7 +504,7 @@ function openRenew(row: SubscriptionHistoryItem) {
   //  - huỷ/hết hạn/pending  : bây giờ + durationDays (bắt đầu lại từ đầu)
   const base = row.status === 'active' ? dayjs(row.expiresAt) : dayjs();
   renewValue.value = toLocalInput(
-    base.add(row.planDurationDays, 'day').toDate(),
+    base.add(row.planDurationDays, 'day').toISOString(),
   );
 }
 
@@ -765,7 +765,7 @@ onMounted(async () => {
               <!-- Danh sách gói — phân trang client-side -->
               <div class="mt-2.5 max-h-[360px] space-y-2.5 overflow-y-auto pr-1">
                 <button
-                  v-for="p in pagedPlans"
+                  v-for="(p, i) in pagedPlans"
                   :key="p.id"
                   type="button"
                   class="flex w-full items-center gap-3.5 rounded-xl border border-[#e8f1fc] bg-white p-3.5 text-left transition-all duration-200 hover:-translate-y-px hover:border-[#BFDBFE] hover:bg-[#f8fbff] hover:shadow-[0_6px_16px_rgba(30,60,100,0.10)]"

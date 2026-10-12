@@ -19,7 +19,7 @@ export const isUnlimitedQuota = (v: unknown): boolean =>
   Number(v) === UNLIMITED_SENTINEL;
 
 export interface QuotaField {
-  key: CountableQuotaKey;
+  key: string;
   label: string;
   description: string;
   isAI?: boolean;
@@ -35,11 +35,11 @@ export const QUOTA_FIELDS: QuotaField[] = [
 ];
 
 /** Quota phía Ứng viên — chỉ các key này được quảng cáo trên card bảng giá candidate. */
-export const CANDIDATE_QUOTA_KEYS: CountableQuotaKey[] = [
+export const CANDIDATE_QUOTA_KEYS: string[] = [
   'apply',
   'ai_cv_parsed',
   'ai_cv_analysis',
 ];
 
-export const quotaLabel = (key: CountableQuotaKey): string =>
+export const quotaLabel = (key: string): string =>
   QUOTA_FIELDS.find((f) => f.key === key)?.label ?? key;
