@@ -173,6 +173,9 @@ const routes: RouteRecordRaw[] = [
       // thay vì gộp "billing" chung. Mỗi workflow có use-case riêng.
       { path: 'plans', name: 'admin-plans', component: () => import('@views/admin/PlansView.vue') },
       { path: 'subscriptions', name: 'admin-subscriptions', component: () => import('@views/admin/SubscriptionsView.vue') },
+      // TEST — dashboard "Subscription Analytics" theo mockup Dribbble
+      // (testsub.vue). Trang chính thức vẫn là /admin/subscriptions ở trên.
+      { path: 'testsub', name: 'admin-testsub', component: () => import('@views/admin/testsub.vue') },
       { path: 'payments', name: 'admin-payments', component: () => import('@views/admin/PaymentsView.vue') },
 
       // Hệ thống

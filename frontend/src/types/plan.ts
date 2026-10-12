@@ -12,6 +12,16 @@ export interface Plan {
   durationDays: number;
   features: Record<string, unknown>;
   isActive: boolean | null;
+
+  /**
+   * Stats quản lý — chỉ có trên GET /plans khi admin truyền ?includeStats=true
+   * (BE chặn non-admin, xem backend plan.service.list). Undefined ở các luồng
+   * khác (public pricing...):
+   *  - subscriberCount: số subscription đang hiệu lực của gói.
+   *  - revenueVnd: tổng payments đã PAID của gói (numeric → string).
+   */
+  subscriberCount?: number;
+  revenueVnd?: string;
 }
 
 export interface Pagination {
@@ -32,6 +42,8 @@ export interface ApiResponse<T> {
 /** Query params cho GET /plans. */
 export interface PlanListParams {
   includeInactive?: boolean;
+  /** Admin only — kèm stats quản lý (subscriberCount + revenueVnd) trên từng plan. */
+  includeStats?: boolean;
   page?: number;
   limit?: number;
 }
@@ -40,6 +52,7 @@ export interface PlanListParams {
 export interface PlanCreatePayload {
   code: string;
   name: string;
+  description?: string | null;
   priceVnd: number;
   durationDays: number;
   features: Record<string, unknown>;

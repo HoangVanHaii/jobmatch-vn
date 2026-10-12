@@ -62,6 +62,14 @@ export interface SubscriptionHistoryItem {
     /** Tổng LLM tokens đã dùng trong sub period (sum usage_logs.token). */
     totalTokens: number;
     createdAt: string;
+
+    /**
+     * Thông tin user — chỉ có trên GET /subscriptions (admin list, BE join
+     * users/user_profiles). Undefined ở /subscriptions/me (user tự xem).
+     */
+    userEmail?: string | null;
+    userFullName?: string | null;
+    userAvatarUrl?: string | null;
 }
 
 /**

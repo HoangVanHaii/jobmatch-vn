@@ -1,6 +1,6 @@
 
 import { db } from '../config/database';
-import { plans, subscriptions, applications, jobs, usageLogs } from '../db/schema';
+import { plans, subscriptions, payments, applications, jobs, usageLogs } from '../db/schema';
 import { eq, sql, desc, asc, and, gte, lte } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { subscriptionService } from './subscription.service';
@@ -53,7 +53,48 @@ export const planService = {
       db.select({ total: sql<number>`count(*)::int` }).from(plans).where(conditions),
     ]);
 
-    return { data, total };
+    // Stats quản lý (?includeStats=true, admin only — xem middleware/plan.ts):
+    //  - subscriberCount ← COUNT(subscriptions) đang hiệu lực theo gói
+    //    (status='active' AND expires_at > now()).
+    //  - revenueVnd ← SUM(payments.amount_vnd WHERE status='paid') theo gói,
+    //    toàn bộ thời gian — nguồn tiền là bảng PAYMENTS (subscription không
+    //    lưu số tiền), nên gói 0đ/free tự nhiên ra 0.
+    // Không truyền includeStats → payload giữ nguyên như cũ (public pricing).
+    let rows: Plan[] = data;
+    if (filters.includeStats) {
+      const [subCounts, revenues] = await Promise.all([
+        db
+          .select({ planId: subscriptions.planId, count: sql<number>`count(*)::int` })
+          .from(subscriptions)
+          .where(
+            and(
+              eq(subscriptions.status, 'active'),
+              sql`${subscriptions.expiresAt} > now()`,
+            ),
+          )
+          .groupBy(subscriptions.planId),
+
+        db
+          .select({
+            planId: payments.planId,
+            total: sql<string>`COALESCE(SUM(${payments.amountVnd}), 0)::text`,
+          })
+          .from(payments)
+          .where(eq(payments.status, 'paid'))
+          .groupBy(payments.planId),
+      ]);
+
+      const countByPlan = new Map(subCounts.map((r) => [r.planId, Number(r.count)]));
+      const revenueByPlan = new Map(revenues.map((r) => [r.planId, Number(r.total)]));
+
+      rows = data.map((p) => ({
+        ...p,
+        subscriberCount: countByPlan.get(p.id) ?? 0,
+        revenueVnd: String(revenueByPlan.get(p.id) ?? 0),
+      }));
+    }
+
+    return { data: rows, total };
   },
 
   getById: async (id: string, isAdmin = false): Promise<Plan> => {

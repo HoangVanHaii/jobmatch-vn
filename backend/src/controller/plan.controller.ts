@@ -13,6 +13,9 @@ export const planController = {
       const safeFilters: PlanListQuery = {
         ...filters,
         includeInactive: isAdmin ? filters.includeInactive : false,
+        // Stats (số người dùng / doanh thu theo gói) chỉ dành cho admin —
+        // public API (candidate pricing) không trả để payload gọn.
+        includeStats: isAdmin ? filters.includeStats : false,
       };
 
       const { data, total } = await planService.list(safeFilters);

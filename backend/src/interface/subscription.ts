@@ -30,6 +30,14 @@ export type SubscriptionWithPlan = Subscription & {
     planDurationDays: number;
     priceVnd: string;
     totalTokens: number;
+
+    /**
+     * Thông tin user — chỉ populate ở admin `list` (join users/user_profiles).
+     * `listByUser` không join (user tự xem của mình) → các field này undefined.
+     */
+    userEmail?: string;
+    userFullName?: string | null;
+    userAvatarUrl?: string | null;
 };
 
 /**

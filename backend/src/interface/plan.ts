@@ -8,6 +8,15 @@ export interface Plan {
   durationDays: number;
   features: Record<string, unknown>;
   isActive: boolean | null;
+
+  /**
+   * Stats quản lý — CHỈ có trên GET /plans khi admin truyền ?includeStats=true
+   * (xem planService.list). Undefined ở các luồng khác (public pricing...):
+   *  - subscriberCount: số subscription đang hiệu lực của gói.
+   *  - revenueVnd: tổng payments đã PAID của gói, toàn bộ thời gian (numeric → string).
+   */
+  subscriberCount?: number;
+  revenueVnd?: string;
 }
 
 /**

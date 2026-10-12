@@ -1,5 +1,5 @@
 import { db } from '../config/database';
-import { subscriptions, plans, usageLogs } from '../db/schema';
+import { subscriptions, plans, usageLogs, users, userProfiles } from '../db/schema';
 import { eq, and, or, sql, desc, inArray, type SQL } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { planService } from './plan.service';
@@ -618,9 +618,16 @@ export const subscriptionService = {
                     planName: plans.name,
                     planDurationDays: plans.durationDays,
                     priceVnd: plans.priceVnd,
+                    // Thông tin user cho Admin UI (avatar/tên/email) — join
+                    // users + user_profiles; listByUser KHÔNG cần (user tự xem).
+                    userEmail: users.email,
+                    userFullName: userProfiles.fullName,
+                    userAvatarUrl: userProfiles.avatarUrl,
                 })
                 .from(subscriptions)
                 .innerJoin(plans, eq(subscriptions.planId, plans.id))
+                .innerJoin(users, eq(subscriptions.userId, users.id))
+                .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
                 .where(whereClause)
                 .orderBy(desc(subscriptions.startedAt))
                 .limit(filters.limit)

@@ -43,6 +43,7 @@ import { planApi } from '@services/plan.api';
 import { paymentApi } from '@services/payment.api';
 import { subscriptionApi } from '@services/subscription.api';
 import PaymentDetailModal from '@components/payment/PaymentDetailModal.vue';
+import { QUOTA_FIELDS } from '@/constants/planQuotas';
 import type { PlanUsage, SubscriptionHistoryItem } from '@/types/billing';
 import type { CountableQuotaKey } from '@/types/billing';
 import type { PaymentWithPlan, PaymentStatus } from '@/types/payment';
@@ -99,16 +100,12 @@ const displayPlanName = (code: string | undefined, fallback = ''): string =>
     (code && planNameMap[code]) || fallback;
 
 /**
- * Map quota key → label tiếng Việt.
- * Phải đồng bộ với backend CountableQuotaKey (xem frontend/src/types/billing.ts).
+ * Map quota key → label tiếng Việt — derive từ constants dùng chung
+ * (constants/planQuotas.ts) để thống nhất với Admin + trang bảng giá.
  */
-const quotaLabel: Record<CountableQuotaKey, string> = {
-    apply: 'Ứng tuyển',
-    job_post: 'Lượt tạo việc làm',
-    ai_cv_parsed: 'Phân tích CV',
-    ai_cv_analysis: 'Chấm điểm CV bằng AI',
-    job_generation: 'Lượt tạo mô tả việc làm (AI)',
-};
+const quotaLabel: Record<CountableQuotaKey, string> = Object.fromEntries(
+    QUOTA_FIELDS.map((f) => [f.key, f.label]),
+) as Record<CountableQuotaKey, string>;
 
 /** Icon cho từng quota key — semantic để dễ scan. */
 const quotaIcon: Record<CountableQuotaKey, typeof Send> = {

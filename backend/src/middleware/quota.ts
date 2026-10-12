@@ -1,5 +1,12 @@
 /**
  * Quota middleware — check user plan + remaining quota
+ *
+ * Ngữ nghĩa quota thống nhất toàn hệ thống (FE: constants/planQuotas.ts,
+ * admin PlansView, candidate PricingComponent, usage API plan.service):
+ *   - key thiếu trong plan.features hoặc = 0 → không hỗ trợ (BLOCK request)
+ *   - giá trị == -1                          → không giới hạn (allow)
+ *   - số cụ thể                              → đếm usage trong sub period, chặn khi vượt
+ * Khi hiện thực TODO bên dưới, BẮT BUỘC theo đúng ngữ nghĩa trên.
  */
 import { Request, Response, NextFunction } from 'express';
 import { AppError } from './errorHandler';

@@ -49,6 +49,12 @@ export const planListQuerySchema = z.object({
     .union([z.literal('true'), z.literal('false')])
     .optional()
     .transform((v) => v === 'true'),
+  // Admin only — kèm stats quản lý (số sub đang hiệu lực + doanh thu theo gói).
+  // Controller chặn: non-admin luôn nhận false dù query có truyền lên.
+  includeStats: z
+    .union([z.literal('true'), z.literal('false')])
+    .optional()
+    .transform((v) => v === 'true'),
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(100).default(20),
 });

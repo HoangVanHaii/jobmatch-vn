@@ -388,12 +388,14 @@ export const authService = {
         const profile = await db.query.userProfiles.findFirst({
             where: eq(userProfiles.userId, userId),
             columns: {
+                fullName: true,
                 avatarUrl: true,
             },
         });
 
         return {
             ...user,
+            fullName: profile?.fullName,
             avatarUrl: profile?.avatarUrl,
         } as User | null;
     },
@@ -484,6 +486,9 @@ export const authService = {
                 email: users.email,
                 role: users.role,
                 status: users.status,
+                // fullName từ user_profiles — thiếu cột này khiến FE admin
+                // (Users list / Subscription picker) hiển thị "Không tên".
+                fullName: userProfiles.fullName,
                 avatarUrl: userProfiles.avatarUrl,
                 createdAt: users.createdAt,
                 updatedAt: users.updatedAt,

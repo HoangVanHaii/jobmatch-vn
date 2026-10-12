@@ -17,6 +17,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
+    "db:seed:billing": "tsx scripts/seed-billing.ts",
     "db:seed:plans": "tsx scripts/seed-plans.ts",
     "db:seed:cvs": "tsx scripts/seed-cvs.ts",
     "db:seed:org": "tsx scripts/seed-org.ts",
