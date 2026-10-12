@@ -22,11 +22,14 @@ import {
   userProfiles,
   companyMembers,
 } from '../db/schema';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { logger } from '../config/logger';
 import { notificationService } from './notification.service';
+import { sanitizeCandidateName, sanitizeJobTitle } from './notificationMessage.builder';
 import { notificationGateway } from '../socket/notificationGateway';
+import { n8nService } from './n8n.service';
+import { usageLogService } from './usageLog.service';
 import type {
   ApplicationCvSnapshot,
   ApplicationDetail,
@@ -95,13 +98,14 @@ const snapshotCv = async (cvId: string, candidateId: string): Promise<Applicatio
  */
 const assertJobIsApplyable = async (
   jobId: string,
-): Promise<{ companyId: string; postedBy: string }> => {
+): Promise<{ companyId: string; postedBy: string; assignedTo: string | null }> => {
   const [job] = await db
     .select({
       id: jobs.id,
       status: jobs.status,
       companyId: jobs.companyId,
       postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
       deadline: jobs.deadline,
     })
     .from(jobs)
@@ -125,7 +129,7 @@ const assertJobIsApplyable = async (
     throw new AppError(500, 'JOB_DATA_INVALID', 'Job thiếu companyId — liên hệ admin');
   }
 
-  return { companyId: job.companyId, postedBy: job.postedBy };
+  return { companyId: job.companyId, postedBy: job.postedBy, assignedTo: job.assignedTo };
 };
 
 // ============================================================================
@@ -157,11 +161,148 @@ const assertJobIsApplyable = async (
  *   - KHÔNG chờ worker (sync) — response time ổn định, FE poll hoặc nhận socket
  *     event 'application:match-ready' để hiển thị điểm.
  */
+/**
+ * Best-effort: tạo notification `application_match_ready` cho candidate + emit socket.
+ * (Chuyển từ cvMatch.worker xuống service theo refactor reserve-tại-service —
+ * worker import lại hàm này cho catch path.)
+ *
+ * KHÔNG throw để tránh break caller. Lỗi notification KHÔNG rollback matching
+ * (điểm + reasoning đã update DB thành công).
+ *
+ * Payload gửi FE:
+ *   - applicationId: để navigate tới detail hoặc re-fetch
+ *   - jobId, jobTitle: hiển thị context ("Job Senior Frontend Developer")
+ *   - reason: 'success' | 'quota_exceeded' | 'failed' — để FE render UI phù hợp:
+ *       - success: show matchPercent + rationale (xanh)
+ *       - quota_exceeded: show "Đã apply thành công, không có AI match (hết quota)"
+ *       - failed: show "Matching thất bại, thử lại sau"
+ *   - matchPercent, rationale: null nếu không phải success
+ */
+export const notifyCandidateOfMatchResult = async (params: {
+  candidateId: string;
+  applicationId: string;
+  jobId: string;
+  jobTitle: string;
+  reason: 'success' | 'quota_exceeded' | 'failed';
+  matchPercent: number | null;
+  rationale: string | null;
+}): Promise<void> => {
+  const { candidateId, applicationId, jobId, jobTitle, reason, matchPercent, rationale } = params;
+
+  try {
+    const cleanJob = sanitizeJobTitle(jobTitle);
+    let message: string;
+
+    if (reason === 'success') {
+      if (typeof matchPercent === 'number') {
+        message = cleanJob
+          ? `AI Matching đã chấm ${matchPercent}% độ phù hợp cho vị trí ${cleanJob}`
+          : `AI Matching đã chấm ${matchPercent}% độ phù hợp cho hồ sơ của bạn`;
+      } else {
+        message = cleanJob
+          ? `Hồ sơ ứng tuyển đã được ghi nhận, đánh giá AI Matching sẽ được cập nhật sau cho vị trí ${cleanJob}`
+          : 'Hồ sơ ứng tuyển đã được ghi nhận, đánh giá AI Matching sẽ được cập nhật sau';
+      }
+    } else if (reason === 'quota_exceeded') {
+      message = cleanJob
+        ? `Hồ sơ ứng tuyển cho vị trí ${cleanJob} đã được ghi nhận. Đánh giá AI Matching tạm thời chưa khả dụng`
+        : 'Hồ sơ ứng tuyển của bạn đã được ghi nhận. Đánh giá AI Matching tạm thời chưa khả dụng';
+    } else {
+      message = cleanJob
+        ? `Hồ sơ ứng tuyển cho vị trí ${cleanJob} đã được ghi nhận. Đánh giá AI Matching sẽ được cập nhật sau`
+        : 'Hồ sơ ứng tuyển của bạn đã được ghi nhận. Đánh giá AI Matching sẽ được cập nhật sau';
+    }
+
+    await notificationService.create({
+      userId: candidateId,
+      type: 'application_match_ready',
+      title: 'Kết quả AI Matching',
+      message,
+      payload: {
+        applicationId,
+        jobId,
+        jobTitle,
+        reason,
+        matchPercent,
+        rationale,
+      },
+    });
+  } catch (err) {
+    // Matching đã chạy xong — notification chỉ là UX. Log warn, không throw.
+    logger.warn(
+      { err, applicationId, candidateId, reason },
+      'notifyCandidateOfMatchResult: lỗi (best-effort, match data OK)',
+    );
+  }
+};
+
+/**
+ * Ghi nhận AI match KHÔNG chạy được cho 1 application (side-effect chuyển từ
+ * cvMatch.worker về service theo refactor reserve-tại-service):
+ *   1. UPDATE `aiMatchReasoning = { reason }` — persist để FE list không
+ *      spinner vô hạn (check `aiMatchScore IS NULL`).
+ *   2. Notify candidate (best-effort) + emit `application:match-ready` +
+ *      legacy `application:match-skipped` — giữ nguyên payload shape cũ.
+ *
+ * KHÔNG throw — đây là degraded path, lỗi chỉ log (application đã tạo OK).
+ */
+const markMatchDegraded = async (params: {
+  applicationId: string;
+  candidateId: string;
+  jobId: string;
+  reason: 'quota_exceeded' | 'failed';
+}): Promise<void> => {
+  const { applicationId, candidateId, jobId, reason } = params;
+
+  try {
+    const [job] = await db
+      .select({ title: jobs.title })
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
+    const jobTitle = job?.title ?? 'Job';
+
+    await db
+      .update(applications)
+      .set({ aiMatchReasoning: { reason }, updatedAt: new Date() })
+      .where(eq(applications.id, applicationId));
+
+    await notifyCandidateOfMatchResult({
+      candidateId,
+      applicationId,
+      jobId,
+      jobTitle,
+      reason,
+      matchPercent: null,
+      rationale: null,
+    });
+
+    notificationGateway.emitToUser(candidateId, 'application:match-ready', {
+      applicationId,
+      jobId,
+      reason,
+      matchPercent: null,
+      rationale: null,
+    });
+    // Legacy event — FE cũ còn nghe event này.
+    notificationGateway.emitToUser(candidateId, 'application:match-skipped', {
+      applicationId,
+      jobId,
+      reason,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, applicationId, reason },
+      'markMatchDegraded: lỗi side-effect (best-effort)',
+    );
+  }
+};
+
 export const create = async (
   input: CreateApplicationInput,
   candidateId: string,
 ): Promise<{ id: string; status: ApplicationStatusValue }> => {
-  const { postedBy, companyId } = await assertJobIsApplyable(input.jobId);
+  const { postedBy, companyId, assignedTo } = await assertJobIsApplyable(input.jobId);
 
   if (!input.cvId) {
     throw new AppError(400, 'CV_ID_REQUIRED', 'Vui lòng chọn CV để ứng tuyển.');
@@ -169,44 +310,87 @@ export const create = async (
   const cvSnapshot = await snapshotCv(input.cvId, candidateId);
 
   try {
-    const [created] = await db
-      .insert(applications)
-      .values({
-        candidateId,
-        jobId: input.jobId,
-        cvId: input.cvId,
-        cv: cvSnapshot,
-        coverLetter: input.coverLetter ?? null,
-        status: 'pending',
-        stage: 'new',
-        // aiMatchScore + aiMatchReasoning: NULL ban đầu, AI worker sẽ fill sau.
-        isAnonymous: false,
-      })
-      .returning({ id: applications.id, status: applications.status });
+    const created = await db.transaction(async (tx) => {
+      const [app] = await tx
+        .insert(applications)
+        .values({
+          candidateId,
+          jobId: input.jobId,
+          cvId: input.cvId,
+          cv: cvSnapshot,
+          coverLetter: input.coverLetter ?? null,
+          status: 'pending',
+          stage: 'new',
+          // aiMatchScore + aiMatchReasoning: NULL ban đầu, AI worker sẽ fill sau.
+          isAnonymous: false,
+        })
+        .returning({ id: applications.id, status: applications.status });
 
-    if (!created) {
-      throw new AppError(500, 'INSERT_FAILED', 'Không tạo được application');
-    }
+      if (!app) {
+        throw new AppError(500, 'INSERT_FAILED', 'Không tạo được application');
+      }
 
-    void notifyEmployerOfNewApplication({
-      employerId: postedBy,
-      applicationId: created.id,
-      jobId: input.jobId,
-      candidateId,
-      companyId,
+      // Cập nhật nguyên tử: tăng số lượt nộp hồ sơ của job (+1)
+      await tx
+        .update(jobs)
+        .set({ appliesCount: sql`${jobs.appliesCount} + 1` })
+        .where(eq(jobs.id, input.jobId));
+
+      return app;
     });
 
-    try {
-      const { cvMatchQueue } = await import('../config/queue');
-      await cvMatchQueue.add('cv-match', {
+    const notifyRecipients = new Set<string>([postedBy]);
+    if (assignedTo) notifyRecipients.add(assignedTo);
+    for (const recipientId of notifyRecipients) {
+      void notifyEmployerOfNewApplication({
+        employerId: recipientId,
         applicationId: created.id,
         jobId: input.jobId,
+        candidateId,
+        companyId,
       });
-    } catch (err) {
-      logger.warn(
-        { err, applicationId: created.id },
-        'create: enqueue cvMatchQueue thất bại, application OK nhưng sẽ không có AI match score',
-      );
+    }
+
+    // Reserve quota AI match của CANDIDATE. Hết lượt KHÔNG chặn nộp hồ sơ
+    // (quyết định product): application vẫn tạo OK, service tự ghi reasoning
+    // 'quota_exceeded' + notify + socket (side-effect chuyển từ worker về
+    // service), không enqueue match job.
+    const matchReserved = await usageLogService.createOrIncrementUsage(
+      candidateId,
+      'ai_cv_match',
+    );
+
+    if (!matchReserved) {
+      // Hết lượt — degraded ngay tại service, job không vào queue.
+      await markMatchDegraded({
+        applicationId: created.id,
+        candidateId,
+        jobId: input.jobId,
+        reason: 'quota_exceeded',
+      });
+    } else {
+      try {
+        const { cvMatchQueue } = await import('../config/queue');
+        await cvMatchQueue.add('cv-match', {
+          applicationId: created.id,
+          jobId: input.jobId,
+          candidateId,
+        });
+      } catch (err) {
+        // Enqueue fail (queue down) → hoàn lượt + degraded 'failed'
+        // (fix bug cũ: warn-only làm FE spinner vô hạn vì reasoning NULL).
+        logger.warn(
+          { err, applicationId: created.id },
+          'create: enqueue cvMatchQueue thất bại — hoàn lượt + degraded failed',
+        );
+        await usageLogService.decrementCount(candidateId, 'ai_cv_match');
+        await markMatchDegraded({
+          applicationId: created.id,
+          candidateId,
+          jobId: input.jobId,
+          reason: 'failed',
+        });
+      }
     }
 
     return created;
@@ -240,7 +424,7 @@ export const create = async (
  *   - candidateId, candidateName: để hiển thị "Nguyễn Văn A vừa ứng tuyển"
  *   - isAnonymous: FE tôn trọng ẩn tên → không hiển thị candidateName
  */
-const notifyEmployerOfNewApplication = async (params: {
+export const notifyEmployerOfNewApplication = async (params: {
   employerId: string;
   applicationId: string;
   jobId: string;
@@ -266,13 +450,25 @@ const notifyEmployerOfNewApplication = async (params: {
 
     if (!row) return;
 
-    const candidateName = row.candidateName ?? 'Một ứng viên';
-    const jobTitle = row.jobTitle ?? 'một job';
+    const cleanCandidate = sanitizeCandidateName(row.candidateName);
+    const cleanJob = sanitizeJobTitle(row.jobTitle);
+
+    let message: string;
+    if (cleanCandidate && cleanJob) {
+      message = `Hồ sơ mới từ ${cleanCandidate} ứng tuyển vị trí ${cleanJob}`;
+    } else if (cleanCandidate) {
+      message = `Hồ sơ mới từ ${cleanCandidate}`;
+    } else if (cleanJob) {
+      message = `Hồ sơ ứng tuyển mới cho vị trí ${cleanJob}`;
+    } else {
+      message = 'Bạn có một hồ sơ ứng tuyển mới';
+    }
 
     await notificationService.create({
       userId: employerId,
       type: 'application_new',
-      title: `${candidateName} vừa ứng tuyển ${jobTitle}`,
+      title: 'Hồ sơ ứng tuyển mới',
+      message,
       payload: {
         applicationId,
         jobId,
@@ -282,6 +478,18 @@ const notifyEmployerOfNewApplication = async (params: {
         candidateName: row.candidateName,
         appliedAt: new Date().toISOString(),
       },
+    });
+
+    // Event domain riêng cho trang list ứng tuyển của employer —
+    // 'notification:new' chỉ tăng badge bell, không đủ để FE biết phải
+    // reload list. Pattern giống 'reference:verified' / 'application:match-ready'.
+    notificationGateway.emitToUser(employerId, 'application:new', {
+      applicationId,
+      jobId,
+      jobTitle: row.jobTitle,
+      candidateId,
+      candidateName: row.candidateName,
+      appliedAt: new Date().toISOString(),
     });
   } catch (err) {
     // KHÔNG throw — application vẫn valid. Chỉ log để debug.
@@ -384,11 +592,14 @@ export const getById = async (
       id: applications.id,
       candidateId: applications.candidateId,
       jobId: applications.jobId,
+      // CV id gốc — FE dùng cho download PDF CV direct (GET /cvs/:cvId/download-pdf).
+      cvId: applications.cvId,
       jobTitle: jobs.title,
       jobSlug: jobs.slug,
       jobLocation: jobs.location,
       jobDeadline: jobs.deadline,
       jobPostedBy: jobs.postedBy,
+      jobAssignedTo: jobs.assignedTo,
       companyId: companies.id,
       companyName: companies.name,
       companyLogoUrl: companies.logoUrl,
@@ -415,15 +626,52 @@ export const getById = async (
   if (userRole === 'candidate' && row.candidateId !== userId) {
     throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
   }
-  if (userRole === 'employer' && row.jobPostedBy !== userId) {
-    throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
+  if (userRole === 'employer') {
+    let canAccess = row.jobPostedBy === userId || row.jobAssignedTo === userId;
+    if (!canAccess && row.companyId) {
+      const [membership] = await db
+        .select({ role: companyMembers.role })
+        .from(companyMembers)
+        .where(
+          and(
+            eq(companyMembers.companyId, row.companyId),
+            eq(companyMembers.userId, userId),
+            eq(companyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (membership?.role === 'owner') {
+        canAccess = true;
+      }
+    }
+    if (!canAccess) {
+      throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
+    }
+  }
+ if (userRole !== 'candidate' && row.status === 'pending') {
+    const now = new Date();
+    try {
+      await db
+        .update(applications)
+        .set({ status: 'viewed', viewedAt: now, updatedAt: now })
+        .where(and(eq(applications.id, applicationId), eq(applications.status, 'pending')));
+      // Reflect ngay vào response — FE thấy status='viewed' không phải đợi reload.
+      row.status = 'viewed';
+      row.viewedAt = now;
+    } catch (err) {
+      logger.warn(
+        { err, applicationId },
+        'getById: mark-as-viewed thất bại (best-effort, vẫn trả detail)',
+      );
+    }
   }
 
-  // Strip helper field `candidateId` (chỉ dùng cho auth scoping, không
+  // Strip helper fields `candidateId` và `jobAssignedTo` (chỉ dùng cho auth scoping, không
   // nằm trong ApplicationDetail public shape). `jobPostedBy` GIỮ LẠI vì FE
   // dùng để bấm "Liên hệ" → tạo conversation với employer đăng job.
-  const { candidateId: _candidateId, ...rest } = row;
+  const { candidateId: _candidateId, jobAssignedTo: _jobAssignedTo, ...rest } = row;
   void _candidateId;
+  void _jobAssignedTo;
   return rest as unknown as ApplicationDetail;
 };
 
@@ -441,14 +689,46 @@ export const listByJob = async (
   employerRole: 'employer' | 'admin',
   query: ApplicationListQuery,
 ): Promise<{ rows: EmployerApplicationRow[]; total: number; page: number; limit: number }> => {
-  const { companyId, postedBy } = await assertJobIsApplyable(jobId);
+  const [job] = await db
+    .select({
+      id: jobs.id,
+      companyId: jobs.companyId,
+      postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
+    })
+    .from(jobs)
+    .where(eq(jobs.id, jobId))
+    .limit(1);
 
-  if (employerRole !== 'admin' && postedBy !== employerId) {
-    throw new AppError(
-      403,
-      'JOB_FORBIDDEN',
-      'Bạn không sở hữu job này (chỉ người đăng job hoặc admin mới xem được).',
-    );
+  if (!job) {
+    throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại hoặc đã bị xoá');
+  }
+
+  if (employerRole !== 'admin') {
+    let canAccess = job.postedBy === employerId || job.assignedTo === employerId;
+    if (!canAccess && job.companyId) {
+      const [membership] = await db
+        .select({ role: companyMembers.role })
+        .from(companyMembers)
+        .where(
+          and(
+            eq(companyMembers.companyId, job.companyId),
+            eq(companyMembers.userId, employerId),
+            eq(companyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (membership?.role === 'owner') {
+        canAccess = true;
+      }
+    }
+    if (!canAccess) {
+      throw new AppError(
+        403,
+        'JOB_FORBIDDEN',
+        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người tạo, người được gán, hoặc chủ doanh nghiệp mới có quyền).',
+      );
+    }
   }
 
   const { status, page, limit } = normalizeListQuery(query);
@@ -508,7 +788,9 @@ export const listByJob = async (
  *
  * Auth scoping:
  *   - Admin pass luôn (xem tất cả).
- *   - Employer: lấy danh sách companyIds user là active member → query apps theo IN (...).
+ *   - Employer:
+ *     + Owner: thấy tất cả applications của công ty mình làm owner.
+ *     + Member thường: chỉ thấy applications của tin mình tạo (postedBy) hoặc được gán (assignedTo).
  *
  * Nếu user không thuộc công ty nào → trả về [].
  *
@@ -522,14 +804,14 @@ export const listByCompany = async (
 ): Promise<{ rows: EmployerApplicationRow[]; total: number; page: number; limit: number }> => {
   const { status, jobId, page, limit } = normalizeListQuery(query);
 
-  let companyIds: string[] = [];
+  let companyConditions: ReturnType<typeof and> | ReturnType<typeof or> | ReturnType<typeof inArray> | undefined = undefined;
 
   if (employerRole === 'admin') {
     // Admin xem tất cả — skip filter companyIds.
-    companyIds = [];
+    companyConditions = undefined;
   } else {
     const memberships = await db
-      .select({ companyId: companyMembers.companyId })
+      .select({ companyId: companyMembers.companyId, role: companyMembers.role })
       .from(companyMembers)
       .where(
         and(
@@ -537,21 +819,46 @@ export const listByCompany = async (
           eq(companyMembers.status, 'active'),
         ),
       );
-    companyIds = memberships.map((m) => m.companyId);
 
-    if (companyIds.length === 0) {
+    if (memberships.length === 0) {
       return { rows: [], total: 0, page, limit };
+    }
+
+    const ownerCompanyIds = memberships
+      .filter((m) => m.role === 'owner')
+      .map((m) => m.companyId);
+    const memberCompanyIds = memberships
+      .filter((m) => m.role === 'member')
+      .map((m) => m.companyId);
+
+    const scopedConditions = [];
+    if (ownerCompanyIds.length > 0) {
+      scopedConditions.push(inArray(jobs.companyId, ownerCompanyIds));
+    }
+    if (memberCompanyIds.length > 0) {
+      scopedConditions.push(
+        and(
+          inArray(jobs.companyId, memberCompanyIds),
+          or(eq(jobs.postedBy, employerId), eq(jobs.assignedTo, employerId)),
+        ),
+      );
+    }
+
+    if (scopedConditions.length === 1) {
+      companyConditions = scopedConditions[0];
+    } else if (scopedConditions.length > 1) {
+      companyConditions = or(...scopedConditions);
     }
   }
 
   // Build where clause:
   //   - Nếu admin: chỉ filter status + optional jobId.
-  //   - Nếu employer: lọc job.companyId IN companyIds, plus status + optional jobId.
+  //   - Nếu employer: lọc theo scoped company conditions + status + optional jobId.
   const conditions = [];
   if (status) conditions.push(eq(applications.status, status));
   if (jobId) conditions.push(eq(applications.jobId, jobId));
-  if (companyIds.length > 0) {
-    conditions.push(inArray(jobs.companyId, companyIds));
+  if (companyConditions) {
+    conditions.push(companyConditions);
   }
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
@@ -618,14 +925,20 @@ export const updateStatus = async (
   status: ApplicationStatusValue,
   stage?: string,
 ): Promise<{ id: string; status: ApplicationStatusValue; stage: string | null }> => {
-  // Load application + job để check ownership.
+  // Load application + job để check ownership. JOIN thêm users/userProfiles
+  // lấy email + name cho n8n reject email (trigger khi status → 'rejected').
   const [app] = await db
     .select({
       id: applications.id,
       jobId: applications.jobId,
       candidateId: applications.candidateId,
+      currentStatus: applications.status,
+      candidateEmail: users.email,
+      candidateName: userProfiles.fullName,
     })
     .from(applications)
+    .innerJoin(users, eq(users.id, applications.candidateId))
+    .leftJoin(userProfiles, eq(userProfiles.userId, applications.candidateId))
     .where(eq(applications.id, applicationId))
     .limit(1);
 
@@ -672,10 +985,39 @@ export const updateStatus = async (
       updatedAt: new Date(updated.updatedAt).toISOString(),
     });
   } catch (err) {
-    logger.warn(
-      { applicationId: updated.id, err },
-      '[application] emit status-changed failed (non-fatal)',
-    );
+    logger.warn({ err, applicationId }, 'updateStatus: emit status-changed thất bại (best-effort)');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Reject email: employer từ chối THỦ CÔNG → n8n gửi mail lịch sự cho
+  // candidate. Bất nhất với auto-reject (score < 50) — mọi rejected đều
+  // nhận được mail, dù do AI hay do HR quyết định.
+  //
+  // Guards:
+  //   - Chỉ khi status MỚI = 'rejected' VÀ status CŨ ≠ 'rejected' — chặn
+  //     gửi trùng khi employer bấm reject trên đơn đã rejected từ trước
+  //     (AI auto-reject đã gửi mail 1 lần rồi).
+  //   - Fire-and-forget: HR quyết định đã commit trong DB; n8n fail không
+  //     rollback status (HR có thể retry bằng cách đổi status qua lại —
+  //     rejected → screening → rejected sẽ trigger lại, chấp nhận được).
+  // ---------------------------------------------------------------------------
+  if (status === 'rejected' && app.currentStatus !== 'rejected') {
+    n8nService
+      .trigger('auto_reject', {
+        applicationId,
+        candidateEmail: app.candidateEmail,
+        candidateName: app.candidateName,
+        // Manual reject không có rationale từ LLM — dùng thông điệp chung,
+        // workflow template có fallback riêng nếu trống.
+        reason: 'Nhà tuyển dụng đã xem xét và quyết định không tiếp tục với hồ sơ này.',
+        score: null,
+      })
+      .catch((err) =>
+        logger.error(
+          { err, applicationId },
+          'updateStatus: n8n auto_reject trigger thất bại (status đã commit)',
+        ),
+      );
   }
 
   return {
@@ -685,35 +1027,6 @@ export const updateStatus = async (
   };
 };
 
-/**
- * Employer yêu cầu chấm lại AI match — dùng cho `POST /applications/:id/recompute-match`.
- *
- * Use case:
- *   - Candidate apply khi candidate hết quota `ai_cv_match` → application được tạo
- *     nhưng `aiMatchScore` = NULL (worker skip).
- *   - Sau đó candidate mua thêm quota, hoặc employer muốn xem điểm match để
- *     quyết định screening → bấm nút "So khớp AI" → gọi endpoint này.
- *
- * Flow:
- *   1. Verify application tồn tại + employer owns job (postedBy hoặc admin).
- *   2. Verify application có CV snapshot (nếu không → 400, không match được).
- *   3. Reset `aiMatchScore = NULL` + clear `aiMatchReasoning` để FE hiển thị
- *      "đang chấm lại..." (loading state).
- *   4. Enqueue `cv-match` job — worker sẽ charge quota `ai_cv_match` của
- *      candidate (chủ sở hữu CV) cho lần gọi LLM này.
- *      Nếu candidate vẫn hết quota → worker skip + notify candidate với
- *      reason quota_exceeded (giống flow ban đầu).
- *   5. Trả `{ id, aiMatchScore: null, aiMatchReasoning: null, recomputeEnqueued: true }`
- *      để FE update UI ngay.
- *
- * Lưu ý:
- *   - Endpoint này do EMPLOYER trigger, nhưng quota bị charge cho CANDIDATE.
- *     Hợp lý vì quota `ai_cv_match` đo "số lần AI đánh giá CV của candidate này".
- *   - Endpoint KHÔNG giới hạn cooldown — FE muốn chặn spam thì debounce ở client.
- *   - Khi queue down: application giữ nguyên score cũ (KHÔNG reset), trả 503
- *     để FE biết phải retry. Nếu đã reset thì data sẽ "trống" vĩnh viễn nếu
- *     queue down → bad UX.
- */
 export const recomputeMatch = async (
   applicationId: string,
   employerId: string,
@@ -731,6 +1044,7 @@ export const recomputeMatch = async (
   const [app] = await db
     .select({
       id: applications.id,
+      candidateId: applications.candidateId,
       jobId: applications.jobId,
       cv: applications.cv,
     })
@@ -742,10 +1056,13 @@ export const recomputeMatch = async (
     throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
   }
 
-  // Ownership check: reuse listByJob (nó đã assertJobIsApplyable + check postedBy).
-  // Lấy thêm postedBy từ job để không cần query riêng.
+  // Lấy thêm postedBy, assignedTo, companyId từ job
   const [job] = await db
-    .select({ postedBy: jobs.postedBy })
+    .select({
+      postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
+      companyId: jobs.companyId,
+    })
     .from(jobs)
     .where(eq(jobs.id, app.jobId))
     .limit(1);
@@ -754,12 +1071,31 @@ export const recomputeMatch = async (
     throw new AppError(404, 'JOB_NOT_FOUND', 'Job của application này không còn tồn tại');
   }
 
-  if (employerRole !== 'admin' && job.postedBy !== employerId) {
-    throw new AppError(
-      403,
-      'JOB_FORBIDDEN',
-      'Bạn không sở hữu job này (chỉ người đăng job hoặc admin mới recompute được).',
-    );
+  if (employerRole !== 'admin') {
+    let canAccess = job.postedBy === employerId || job.assignedTo === employerId;
+    if (!canAccess && job.companyId) {
+      const [membership] = await db
+        .select({ role: companyMembers.role })
+        .from(companyMembers)
+        .where(
+          and(
+            eq(companyMembers.companyId, job.companyId),
+            eq(companyMembers.userId, employerId),
+            eq(companyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (membership?.role === 'owner') {
+        canAccess = true;
+      }
+    }
+    if (!canAccess) {
+      throw new AppError(
+        403,
+        'JOB_FORBIDDEN',
+        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người tạo, người được gán, hoặc chủ doanh nghiệp mới có quyền).',
+      );
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -774,17 +1110,25 @@ export const recomputeMatch = async (
   }
 
   // --------------------------------------------------------------------------
-  // 3. Enqueue TRƯỚC, chỉ reset DB nếu enqueue OK.
+  // 3. Reserve quota AI match của CANDIDATE (employer chỉ trigger) — hết lượt
+  //    → 402 QUOTA_EXCEEDED cho employer, score cũ của application nguyên vẹn.
+  // --------------------------------------------------------------------------
+  await usageLogService.reserveQuota(app.candidateId, 'ai_cv_match');
+
+  // --------------------------------------------------------------------------
+  // 4. Enqueue TRƯỚC, chỉ reset DB nếu enqueue OK.
   // --------------------------------------------------------------------------
   // Tại sao enqueue trước reset: nếu queue down → application giữ score cũ
   // (nếu có) thay vì bị NULL vĩnh viễn. Còn nếu enqueue OK → reset an toàn
   // vì worker sẽ fill lại score mới trong vài giây.
+  // Enqueue fail → HOÀN lượt đã reserve (queue down không được tiêu lượt).
   let enqueued = false;
   try {
     const { cvMatchQueue } = await import('../config/queue');
     await cvMatchQueue.add('cv-match', {
       applicationId: app.id,
       jobId: app.jobId,
+      candidateId: app.candidateId,
     });
     enqueued = true;
   } catch (err) {
@@ -792,6 +1136,7 @@ export const recomputeMatch = async (
       { err, applicationId, employerId },
       'recomputeMatch: enqueue cvMatchQueue thất bại (queue down?)',
     );
+    await usageLogService.decrementCount(app.candidateId, 'ai_cv_match');
     throw new AppError(
       503,
       'QUEUE_UNAVAILABLE',
@@ -841,38 +1186,6 @@ export const recomputeMatch = async (
   };
 };
 
-/**
- * Candidate rút đơn ứng tuyển — dùng cho `PATCH /applications/:id/withdraw`.
- *
- * Quy tắc rút:
- *   - Chỉ candidate sở hữu application mới được rút (auth scoping).
- *   - CHỈ cho phép rút khi status hiện tại là `pending` hoặc `viewed`.
- *     Lý do: sau khi vào screening/interview/offered thì candidate đã "engage"
- *     với employer nặng hơn — việc rút không hợp lý về mặt UX. Nếu muốn
- *     dừng thì candidate nên reply trực tiếp + để employer đổi status sang
- *     `rejected`.
- *   - KHÔNG cho rút khi:
- *       - `hired` (đã nhận job)
- *       - `rejected` (đã bị từ chối — không cần rút)
- *       - `withdrawn` (đã rút rồi — idempotent return success)
- *
- * Flow:
- *   1. Verify application tồn tại + thuộc candidate.
- *   2. Verify status transition hợp lệ (pending|viewed → withdrawn).
- *   3. UPDATE status='withdrawn', stage=null.
- *   4. Notify employer (best-effort, void) — type=application_withdrawn để
- *      employer bell + tab ứng tuyển realtime.
- *
- * Idempotent:
- *   - Nếu application đã ở status='withdrawn' → trả success (không throw 409).
- *     Hợp lý vì user có thể double-click nút "Rút đơn".
- *
- * Lưu ý:
- *   - KHÔNG xoá row, chỉ flip status. Lý do: giữ audit trail (employer có thể
- *     xem lại "candidate X đã apply rồi rút" qua filter status='withdrawn').
- *   - KHÔNG gọi notification 'application_new' hay 'application_match_ready'
- *     (đã qua rồi). Chỉ bắn 1 notification mới: application_withdrawn.
- */
 export const withdraw = async (
   applicationId: string,
   candidateId: string,
@@ -962,7 +1275,7 @@ export const withdraw = async (
  *   - Best-effort: lỗi KHÔNG rollback status update (đã commit DB).
  *   - FE bell + tab ứng tuyển auto refresh khi nhận notification:new.
  */
-const notifyEmployerOfWithdrawal = async (params: {
+export const notifyEmployerOfWithdrawal = async (params: {
   applicationId: string;
   jobId: string;
   candidateId: string;
@@ -973,6 +1286,7 @@ const notifyEmployerOfWithdrawal = async (params: {
     const [row] = await db
       .select({
         employerId: jobs.postedBy,
+        assignedTo: jobs.assignedTo,
         candidateName: userProfiles.fullName,
         jobTitle: jobs.title,
         jobSlug: jobs.slug,
@@ -986,29 +1300,92 @@ const notifyEmployerOfWithdrawal = async (params: {
 
     if (!row) return;
 
-    const candidateName = row.candidateName ?? 'Một ứng viên';
-    const jobTitle = row.jobTitle ?? 'một job';
+    const candidateName = sanitizeCandidateName(row.candidateName);
+    const jobTitle = sanitizeJobTitle(row.jobTitle);
 
-    await notificationService.create({
-      userId: row.employerId,
-      type: 'application_withdrawn',
-      title: `${candidateName} đã rút đơn ứng tuyển ${jobTitle}`,
-      payload: {
-        applicationId,
-        jobId,
-        jobTitle: row.jobTitle,
-        jobSlug: row.jobSlug,
-        candidateId,
-        candidateName: row.candidateName,
-        withdrawnAt: new Date().toISOString(),
-      },
-    });
+    let message = 'Một ứng viên đã rút hồ sơ ứng tuyển';
+    if (candidateName && jobTitle) {
+      message = `Ứng viên ${candidateName} đã rút hồ sơ ứng tuyển vị trí ${jobTitle}`;
+    } else if (candidateName) {
+      message = `Ứng viên ${candidateName} đã rút hồ sơ ứng tuyển`;
+    } else if (jobTitle) {
+      message = `Hồ sơ ứng tuyển vị trí ${jobTitle} đã được rút`;
+    }
+
+    const notifyRecipients = new Set<string>([row.employerId]);
+    if (row.assignedTo) notifyRecipients.add(row.assignedTo);
+
+    for (const recipientId of notifyRecipients) {
+      await notificationService.create({
+        userId: recipientId,
+        type: 'application_withdrawn',
+        title: `${candidateName} đã rút đơn ứng tuyển ${jobTitle}`,
+        payload: {
+          applicationId,
+          jobId,
+          jobTitle: row.jobTitle,
+          jobSlug: row.jobSlug,
+          candidateId,
+          candidateName: row.candidateName,
+          withdrawnAt: new Date().toISOString(),
+        },
+      });
+    }
   } catch (err) {
     logger.warn(
       { err, applicationId },
       'notifyEmployerOfWithdrawal: lỗi (best-effort, withdraw OK)',
     );
   }
+};
+
+/**
+ * Callback từ n8n `auto_reject` workflow — đánh dấu email đã gửi thành công.
+ *
+ * Set `aiMatchReasoning.emailSentAt = now` để HR dashboard hiển thị badge.
+ * Idempotent: gọi nhiều lần OK, chỉ overwrite timestamp.
+ *
+ * NO ownership check (server-to-server từ n8n Docker network, không có req.user).
+ * Nếu application không tồn tại → trả 404 để n8n debug được.
+ */
+export const markRejectEmailSent = async (
+  applicationId: string,
+): Promise<{ id: string; emailSentAt: string }> => {
+  const now = new Date().toISOString();
+
+  // Đọc reasoning hiện tại để merge (jsonb column không atomic update 1 field dễ).
+  const [app] = await db
+    .select({
+      id: applications.id,
+      aiMatchReasoning: applications.aiMatchReasoning,
+    })
+    .from(applications)
+    .where(eq(applications.id, applicationId))
+    .limit(1);
+
+  if (!app) {
+    throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
+  }
+
+  const mergedReasoning = {
+    ...(app.aiMatchReasoning ?? {}),
+    emailSentAt: now,
+  };
+
+  await db
+    .update(applications)
+    .set({
+      aiMatchReasoning: mergedReasoning,
+      updatedAt: new Date(),
+    })
+    .where(eq(applications.id, applicationId));
+
+  logger.info(
+    { applicationId, emailSentAt: now },
+    'markRejectEmailSent: n8n xác nhận đã gửi email auto_reject',
+  );
+
+  return { id: applicationId, emailSentAt: now };
 };
 
 // ============================================================================
@@ -1159,6 +1536,7 @@ export const applicationService = {
   updateStatus,
   recomputeMatch,
   withdraw,
+  markRejectEmailSent,
   getStatusForCandidate,
   // Chatbot helpers
   listByCandidateForChatbot,

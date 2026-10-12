@@ -2,7 +2,7 @@ import { Worker } from 'bullmq';
 import { redis } from '../config/redis';
 import { logger } from '../config/logger';
 import { db } from '../config/database';
-import { applications, jobs } from '../db/schema';
+import { applications, jobs, users as usersSchema, userProfiles } from '../db/schema';
 import { eq } from 'drizzle-orm';
 import {
   CV_MATCH_SYSTEM_PROMPT,
@@ -11,11 +11,41 @@ import {
 import { invokeCvMatch } from '../lib/llm/cvMatch';
 import { isRateLimited, waitForRateLimit } from '../lib/llm/errors';
 import { usageLogService } from '../service/usageLog.service';
-import { notificationService } from '../service/notification.service';
+import { n8nService } from '../service/n8n.service';
 import { notificationGateway } from '../socket/notificationGateway';
+import { notifyCandidateOfMatchResult } from '../service/application.service';
 
 const QUEUE_NAME = 'cvMatch';
 const AI_CV_MATCH_FEATURE = 'ai_cv_match';
+
+/**
+ * Ngưỡng điểm tối đa để auto-reject application (CV scan < threshold →
+ * backend set status='rejected' + trigger n8n `auto_reject` để gửi email).
+ *
+ * Match với docs/n8nAndAI.md §4.2: "< 50 → đánh dấu rejected, n8n gửi email".
+ */
+const AUTO_REJECT_THRESHOLD = 50;
+
+/**
+ * Hoàn 1 lượt `ai_cv_match` khi job early-exit TRƯỚC khi LLM chạy (lượt đã
+ * được service reserve trước khi enqueue — job không chạy thì không được tiêu).
+ *
+ * `candidateId` lấy từ job payload — job cũ pre-deploy (payload thiếu field)
+ * sẽ warn + skip refund (an toàn, chỉ lệch ±1 lượt).
+ */
+const refundMatchQuota = async (
+  candidateId: string | undefined,
+  why: string,
+): Promise<void> => {
+  if (!candidateId) {
+    logger.warn(
+      { why },
+      'cvMatch worker: refund skipped — payload thiếu candidateId (job cũ pre-deploy)',
+    );
+    return;
+  }
+  await usageLogService.decrementCount(candidateId, AI_CV_MATCH_FEATURE);
+};
 
 export const cvMatchWorker = new Worker(
   QUEUE_NAME,
@@ -23,9 +53,13 @@ export const cvMatchWorker = new Worker(
     // Job name phải khớp với queue.add('cv-match', ...) ở application.service.
     if (job.name !== 'cv-match') return;
 
-    const { applicationId, jobId } = job.data as {
+    const { applicationId, jobId, candidateId } = job.data as {
       applicationId: string;
       jobId: string;
+      // `candidateId` từ payload (enqueue site thêm từ refactor
+      // reserve-tại-service) — dùng cho refund early-exit. Job cũ
+      // pre-deploy thiếu field → refund tự skip (warn).
+      candidateId?: string;
     };
 
     const [app] = await db
@@ -33,13 +67,21 @@ export const cvMatchWorker = new Worker(
         id: applications.id,
         candidateId: applications.candidateId,
         cv: applications.cv,
+        // JOIN sang users/userProfiles để lấy email + name dùng cho n8n auto_reject
+        // webhook payload (applications không có candidateEmail/name trực tiếp).
+        candidateEmail: usersSchema.email,
+        candidateName: userProfiles.fullName,
       })
       .from(applications)
+      .leftJoin(usersSchema, eq(usersSchema.id, applications.candidateId))
+      .leftJoin(userProfiles, eq(userProfiles.userId, applications.candidateId))
       .where(eq(applications.id, applicationId))
       .limit(1);
 
+    // Early-exit trước LLM → hoàn lượt đã reserve ở service.
     if (!app) {
       logger.warn({ applicationId, bullJobId: job.id }, 'cvMatch worker: application không tồn tại, skip');
+      await refundMatchQuota(candidateId, 'application deleted after enqueue');
       return;
     }
 
@@ -54,6 +96,8 @@ export const cvMatchWorker = new Worker(
         jobLevel: jobs.jobLevel,
         jobType: jobs.jobType,
         industry: jobs.industry,
+        // Employer nhận event 'application:scored' khi điểm chấm xong.
+        postedBy: jobs.postedBy,
       })
       .from(jobs)
       .where(eq(jobs.id, jobId))
@@ -61,70 +105,22 @@ export const cvMatchWorker = new Worker(
 
     if (!dbJob) {
       logger.warn({ jobId, applicationId, bullJobId: job.id }, 'cvMatch worker: job không tồn tại, skip');
+      await refundMatchQuota(app.candidateId, 'job deleted after enqueue');
       return;
     }
 
     // Nếu CV không có (candidate apply không kèm CV) → skip matching, không có gì để chấm.
     if (!app.cv?.parsedData) {
       logger.info({ applicationId, bullJobId: job.id }, 'cvMatch worker: application không có CV snapshot, skip');
+      await refundMatchQuota(app.candidateId, 'application has no CV snapshot parsedData');
       return;
     }
 
     // -----------------------------------------------------------------------
-    // 2. Quota check (chỉ reserve ở attempt đầu, retry không double-count)
+    // 2. QUOTA: đã được service reserve (reserveQuota / createOrIncrementUsage
+    //    khi apply) TRƯỚC khi enqueue — worker KHÔNG reserve/check nữa.
+    //    Refund early-exit phía trên; lỗi LLM → catch cuối vẫn decrement.
     // -----------------------------------------------------------------------
-    const reservedThisAttempt = job.attemptsMade === 0;
-    if (reservedThisAttempt) {
-      const reserved = await usageLogService.createOrIncrementUsage(
-        app.candidateId,
-        AI_CV_MATCH_FEATURE,
-      );
-            if (!reserved) {
-              // Hết quota → update application với reason='quota_exceeded' để FE
-              // nhận biết đây là trạng thái TERMINAL (không phải "đang chấm").
-              // Không touch aiMatchScore (vẫn NULL). Lý do phải persist reason:
-              // FE chỉ check `aiMatchScore IS NULL` thì sẽ render spinner mãi.
-              logger.warn(
-                { applicationId, candidateId: app.candidateId },
-                'cvMatch worker: hết quota ai_cv_match, skip LLM',
-              );
-
-              await db
-                .update(applications)
-                .set({
-                  aiMatchReasoning: { reason: 'quota_exceeded' },
-                  updatedAt: new Date(),
-                })
-                .where(eq(applications.id, applicationId));
-
-              // Notify candidate: biết "matching skipped" — bell + realtime.
-              await notifyCandidateOfMatchResult({
-                candidateId: app.candidateId,
-                applicationId,
-                jobId,
-                jobTitle: dbJob.title,
-                reason: 'quota_exceeded',
-                matchPercent: null,
-                rationale: null,
-              });
-
-              // Emit socket với reason để FE patch row realtime (không phải chờ refetch).
-              notificationGateway.emitToUser(app.candidateId, 'application:match-ready', {
-                applicationId,
-                jobId,
-                reason: 'quota_exceeded',
-                matchPercent: null,
-                rationale: null,
-              });
-              // Legacy event giữ backward-compat với listener cũ.
-              notificationGateway.emitToUser(app.candidateId, 'application:match-skipped', {
-                applicationId,
-                jobId,
-                reason: 'quota_exceeded',
-              });
-              return;
-            }
-    }
 
     // -----------------------------------------------------------------------
     // 3. Gọi LLM
@@ -199,6 +195,46 @@ export const cvMatchWorker = new Worker(
       );
 
       // ---------------------------------------------------------------------
+      // 4b. Auto-reject: score < threshold → set status + trigger n8n email
+      //
+      // Backend là source of truth: update DB trước, n8n fail thì HR vẫn biết
+      // status=rejected (không rollback). n8n trigger fire-and-forget để
+      // không block BullMQ job; n8n down/retry không làm fail CV scan.
+      //
+      // Payload tối thiểu cho n8n render email (xem docs §7.1).
+      // ---------------------------------------------------------------------
+      if (result.data.matchPercent < AUTO_REJECT_THRESHOLD) {
+        await db
+          .update(applications)
+          .set({
+            status: 'rejected',
+            stage: 'rejected',
+            updatedAt: new Date(),
+          })
+          .where(eq(applications.id, applicationId));
+
+        logger.info(
+          { applicationId, matchPercent: result.data.matchPercent },
+          'cvMatch worker: auto-reject — trigger n8n',
+        );
+
+        n8nService
+          .trigger('auto_reject', {
+            applicationId,
+            candidateEmail: app.candidateEmail,
+            candidateName: app.candidateName,
+            reason: result.data.rationale,
+            score: result.data.matchPercent,
+          })
+          .catch((err) =>
+            logger.error(
+              { err, applicationId },
+              'cvMatch worker: n8n auto_reject trigger failed (status đã là rejected, HR có thể resend tay)',
+            ),
+          );
+      }
+
+      // ---------------------------------------------------------------------
       // 5. Realtime push tới candidate — notification (DB + bell) + socket
       // ---------------------------------------------------------------------
       await notifyCandidateOfMatchResult({
@@ -218,6 +254,17 @@ export const cvMatchWorker = new Worker(
         matchPercent: result.data.matchPercent,
         rationale: result.data.rationale,
       });
+
+      // Employer-side: list ứng tuyển đang hiển thị score=0 lúc queue chưa
+      // xong — bắn event riêng để FE employer cập nhật điểm tức thời.
+      if (dbJob.postedBy) {
+        notificationGateway.emitToUser(dbJob.postedBy, 'application:scored', {
+          applicationId,
+          jobId,
+          matchPercent: result.data.matchPercent,
+          reason: 'success',
+        });
+      }
 
       return result.data;
     } catch (err) {
@@ -298,58 +345,3 @@ cvMatchWorker.on('completed', (job) => {
     'cvMatch worker: job completed',
   );
 });
-
-/**
- * Best-effort: tạo notification `application_match_ready` cho candidate + emit socket.
- *
- * KHÔNG throw để tránh break worker. Lỗi notification KHÔNG rollback matching
- * (điểm + reasoning đã update DB thành công).
- *
- * Payload gửi FE:
- *   - applicationId: để navigate tới detail hoặc re-fetch
- *   - jobId, jobTitle: hiển thị context ("Job Senior Frontend Developer")
- *   - reason: 'success' | 'quota_exceeded' | 'failed' — để FE render UI phù hợp:
- *       - success: show matchPercent + rationale (xanh)
- *       - quota_exceeded: show "Đã apply thành công, không có AI match (hết quota)"
- *       - failed: show "Matching thất bại, thử lại sau"
- *   - matchPercent, rationale: null nếu không phải success
- */
-const notifyCandidateOfMatchResult = async (params: {
-  candidateId: string;
-  applicationId: string;
-  jobId: string;
-  jobTitle: string;
-  reason: 'success' | 'quota_exceeded' | 'failed';
-  matchPercent: number | null;
-  rationale: string | null;
-}): Promise<void> => {
-  const { candidateId, applicationId, jobId, jobTitle, reason, matchPercent, rationale } = params;
-
-  try {
-    const titleMap: Record<typeof reason, string> = {
-      success: `AI chấm ${matchPercent}% match cho ${jobTitle}`,
-      quota_exceeded: `Đã nộp hồ sơ cho ${jobTitle} — AI match tạm thời không khả dụng`,
-      failed: `AI match cho ${jobTitle} thất bại, thử lại sau`,
-    };
-
-    await notificationService.create({
-      userId: candidateId,
-      type: 'application_match_ready',
-      title: titleMap[reason],
-      payload: {
-        applicationId,
-        jobId,
-        jobTitle,
-        reason,
-        matchPercent,
-        rationale,
-      },
-    });
-  } catch (err) {
-    // Matching đã chạy xong — notification chỉ là UX. Log warn, không throw.
-    logger.warn(
-      { err, applicationId, candidateId, reason },
-      'notifyCandidateOfMatchResult: lỗi (best-effort, match data OK)',
-    );
-  }
-};

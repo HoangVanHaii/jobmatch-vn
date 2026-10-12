@@ -9,9 +9,6 @@
  *
  * Apply/Save/Share/Quick-chat/Feedback → move vào dropdown "More" (trừ Apply
  * vẫn là CTA chính trên header) + section Feedbacks xuống cuối left col.
- *
- * Mockup data (chart series, region, key responsibilities, scope criteria
- * breakdown) — hard-code ở `frontend/src/utils/jobMockup.ts` theo plan đã duyệt.
  */
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -20,6 +17,7 @@ import {
   Briefcase,
   Building2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Code,
@@ -29,6 +27,7 @@ import {
   Globe,
   Github,
   GraduationCap,
+  Heart,
   ImagePlus,
   Laptop,
   Linkedin,
@@ -48,7 +47,6 @@ import {
   BookOpen,
   Users,
   X,
-  HelpCircle,
 } from 'lucide-vue-next';
 import dayjs from 'dayjs';
 import 'dayjs/locale/vi';
@@ -63,18 +61,14 @@ import { useToastStore } from '@stores/toast';
 import { useSavedJobStore } from '@stores/savedJob';
 import { useAuthStore } from '@stores/auth';
 import { uploadApi, formatFileSize } from '@services/upload.api';
+import { extractErrorCode, HttpError } from '@services/http';
 import { fileIconInfo } from '@utils/fileIcon';
-import CompanyMap from '@components/candidate/CompanyMap.vue';
-import {
-  APPLICANTS_CHART_DATA,
-  MOCK_KEY_RESPONSIBILITIES,
-} from '@utils/jobMockup';
 import type { ApplicantsOverTimePoint } from '@/types/job';
 import type { Company } from '@/types/company';
 import type { Socket } from 'socket.io-client';
 import { getSocket } from '@services/socket';
 import ApplyJob from '@components/job/ApplyJob.vue';
-import TechNovaMockupView from '@views/employer/TechNovaMockupView.vue';
+import TechNovaMockupView from '@views/candidate/CompanyJobDetailView.vue';
 import type {
   ApplicationMatchReadyPayload,
   ApplicationMatchSkippedPayload,
@@ -249,10 +243,7 @@ const sendChat = async (): Promise<void> => {
     chatAttachments.value = [];
     chatOpen.value = false;
   } catch (err: unknown) {
-    const code =
-      err && typeof err === 'object' && 'response' in err
-        ? (err as { response?: { data?: { error?: { code?: string } } } }).response?.data?.error?.code
-        : undefined;
+    const code = extractErrorCode(err);
     const body =
       code === 'FORBIDDEN' || code === 'NOT_AUTHENTICATED'
         ? 'Vui lòng đăng nhập lại.'
@@ -288,9 +279,14 @@ const salaryLabel = computed((): string => {
   const { salaryMin, salaryMax } = j;
   if (!salaryMin && !salaryMax) return 'Thoả thuận';
   const toM = (s: string): string => `${(Number(s) / 1_000_000).toFixed(0)} triệu`;
-  if (salaryMin && salaryMax) return `${toM(salaryMin)} – ${toM(salaryMax)}`;
-  if (salaryMin) return `Từ ${toM(salaryMin)}`;
-  return `Đến ${toM(salaryMax!)}`;
+
+  const extra = (j as any)?.extraData;
+  const cycle = extra?.paymentType;
+  const cycleSuffix = cycle === 'weekly' ? ' / tuần' : cycle === 'contract' ? ' / dự án' : cycle === 'monthly' ? ' / tháng' : '';
+
+  if (salaryMin && salaryMax) return `${toM(salaryMin)} – ${toM(salaryMax)}${cycleSuffix}`;
+  if (salaryMin) return `Từ ${toM(salaryMin)}${cycleSuffix}`;
+  return `Đến ${toM(salaryMax!)}${cycleSuffix}`;
 });
 
 const experienceLabel = computed((): string => {
@@ -353,7 +349,8 @@ const LOCATION_META = {
 const workApproachLabel = computed((): string => {
   const j = job.value;
   if (!j) return '—';
-  if (j.remoteOk) return 'Remote OK';
+  if (j.workType === 'remote') return 'Remote';
+  if (j.workType === 'hybrid') return j.location?.city ? `Hybrid · ${j.location.city}` : 'Hybrid';
   return j.location?.city ? `Onsite · ${j.location.city}` : 'Onsite';
 });
 
@@ -391,13 +388,13 @@ const canExpandDescription = computed(() =>
 const responsibilitiesExpanded = ref(false);
 const RESPONSIBILITIES_COLLAPSED_COUNT = 4;
 
-/** Toàn bộ responsibilities đã parse từ job.requirements hoặc mockup fallback. */
+/** Toàn bộ responsibilities đã parse từ job.requirements. */
 const allResponsibilities = computed<string[]>(() => {
   const reqs = job.value?.requirements;
   if (reqs) {
     return reqs.split('\n').map((s) => s.trim()).filter(Boolean);
   }
-  return MOCK_KEY_RESPONSIBILITIES;
+  return [];
 });
 
 /** Subset hiển thị — collapse về 4 item đầu khi chưa expand. */
@@ -414,6 +411,23 @@ const canExpandResponsibilities = computed(() =>
 // ============================================================================
 // Handlers
 // ============================================================================
+const prevJob = computed(() => job.value?.prevJob ?? null);
+const nextJob = computed(() => job.value?.nextJob ?? null);
+
+const goToPrevJob = (): void => {
+  const target = prevJob.value?.slug || prevJob.value?.id;
+  if (target) {
+    router.push({ name: route.name || 'candidate-job-detail', params: { slug: target } });
+  }
+};
+
+const goToNextJob = (): void => {
+  const target = nextJob.value?.slug || nextJob.value?.id;
+  if (target) {
+    router.push({ name: route.name || 'candidate-job-detail', params: { slug: target } });
+  }
+};
+
 const goBack = (): void => {
   if (window.history.length > 1) {
     router.back();
@@ -423,13 +437,38 @@ const goBack = (): void => {
 };
 
 const onApply = (): void => {
-  if (!job.value) return;
+  if (!job.value || !canApply.value) return;
   applyModalOpen.value = true;
 };
 
+/**
+ * Guard apply (TASK 1 step 8): chỉ cho apply khi job đang live và chưa quá
+ * deadline. BE vẫn enforce lại (JOB_NOT_APPLYABLE / JOB_EXPIRED) — đây là
+ * UX layer để không click hụt.
+ */
+const deadlinePassed = computed((): boolean => {
+  const d = job.value?.deadline;
+  if (!d) return false;
+  const t = new Date(d).getTime();
+  return !Number.isNaN(t) && t < Date.now();
+});
+const isExpiredJob = computed((): boolean =>
+  (job.value as { isExpired?: boolean } | null)?.isExpired === true || job.value?.status === 'expired',
+);
+const canApply = computed((): boolean =>
+  job.value?.status === 'live' && !deadlinePassed.value,
+);
+
+const isNotFound = ref(false);
+
 const onApplied = (_applicationId: string): void => {
-  void fetchDetail();
-  void fetchMyApplicationStatus();
+  // m-01 fix: KHÔNG gọi lại fetchDetail() vì backend sẽ tăng views_count +1.
+  // Cập nhật state cục bộ: appliesCount + 1, làm mới chart applicants-over-time và fetch lại application status.
+  if (job.value) {
+    job.value.appliesCount = (job.value.appliesCount ?? 0) + 1;
+    void fetchApplicantsOverTime(job.value.id, fetchDetailSeq);
+  }
+  void fetchMyApplicationStatus(fetchDetailSeq);
 };
 
 const onSave = async (): Promise<void> => {
@@ -467,10 +506,11 @@ const onShare = async (): Promise<void> => {
   }
 };
 
-/** Click "Feedback" trong More menu → scroll xuống section Feedbacks. */
+/** Click "Feedback" trong More menu → chuyển sang tab Đánh giá và scroll tới form. */
 const feedbackSectionEl = ref<HTMLElement | null>(null);
 const scrollToFeedback = (): void => {
   moreMenuOpen.value = false;
+  activeTab.value = 'feedback';
   setTimeout(() => {
     feedbackSectionEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, 50);
@@ -479,27 +519,42 @@ const scrollToFeedback = (): void => {
 // ============================================================================
 // Fetch detail + my feedback + my application status
 // ============================================================================
+let fetchDetailSeq = 0;
 const fetchDetail = async () => {
   if (!jobSlug.value) return;
+  const seq = ++fetchDetailSeq;
   loading.value = true;
   error.value = null;
+  isNotFound.value = false;
   try {
     const { data } = await jobApi.bySlug(jobSlug.value);
+    if (seq !== fetchDetailSeq) return;
     job.value = data.data;
-    void fetchApplicantsOverTime(data.data.id);
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Không tải được chi tiết job';
+    void fetchApplicantsOverTime(data.data.id, seq);
+    void fetchMyFeedback(seq);
+    void fetchMyApplicationStatus(seq);
+  } catch (e: unknown) {
+    if (seq !== fetchDetailSeq) return;
+    const code = extractErrorCode(e);
+    const statusCode = e instanceof HttpError ? e.statusCode : undefined;
+    if (code === 'JOB_NOT_FOUND' || statusCode === 404) {
+      isNotFound.value = true;
+      error.value = 'Tin tuyển dụng không tồn tại hoặc đã bị gỡ.';
+    } else {
+      isNotFound.value = false;
+      error.value = 'Không thể tải tin tuyển dụng. Vui lòng thử lại.';
+    }
     job.value = null;
   } finally {
-    loading.value = false;
+    if (seq === fetchDetailSeq) {
+      loading.value = false;
+    }
   }
 };
 
-onMounted(() => {
-  void fetchDetail();
+onMounted(async () => {
+  await fetchDetail();
   void savedJobStore.fetchIds();
-  void fetchMyFeedback();
-  void fetchMyApplicationStatus();
 
   if (auth.isAuthenticated) {
     socket = getSocket();
@@ -521,9 +576,12 @@ watch(jobSlug, async () => {
   responsibilitiesExpanded.value = false;
   chatOpen.value = false;
   moreMenuOpen.value = false;
+  // M-06: Reset state về rỗng TRƯỚC khi fetch
+  job.value = null;
+  applicantsChartData.value = { series: [], peak: null };
+  applicationList.value = [];
+  myFeedback.value = null;
   await fetchDetail();
-  await fetchMyFeedback();
-  await fetchMyApplicationStatus();
 });
 
 // Fetch company detail (cho CompanyMap/social/address trong Overview tab) khi job load xong.
@@ -548,12 +606,17 @@ const loadingApplicationStatus = ref(false);
 // ============================================================================
 // Applicants-over-time chart (JobDetailView)
 // ============================================================================
-// Initial fallback = mockup data (APPLICANTS_CHART_DATA) — tránh flash rỗng
-// khi API chưa về. Khi job load xong sẽ fetch API `/applicants-over-time` và
-// replace nếu thành công; fail → giữ mockup.
+// Initial state rỗng — khi job load xong sẽ fetch API `/applicants-over-time`.
+// API lỗi hoặc series rỗng/toàn 0 -> hiện empty state.
 const applicantsChartData = ref<{ series: ApplicantsOverTimePoint[]; peak: ApplicantsOverTimePoint | null }>({
-  series: APPLICANTS_CHART_DATA.series,
-  peak: APPLICANTS_CHART_DATA.peak,
+  series: [],
+  peak: null,
+});
+
+/** Kiểm tra xem chart có dữ liệu thực sự không (ít nhất 1 điểm có count > 0). */
+const hasChartData = computed(() => {
+  const series = applicantsChartData.value.series;
+  return series.length > 0 && series.some((p) => p.count > 0);
 });
 
 /** viewBox constants — dùng cho cả path generator và template. */
@@ -615,24 +678,29 @@ const chartPeakIndex = computed(() => {
   return applicantsChartData.value.series.findIndex((p) => p.date === peak.date && p.count === peak.count);
 });
 
-const fetchApplicantsOverTime = async (jobId: string): Promise<void> => {
+const fetchApplicantsOverTime = async (jobId: string, seq?: number): Promise<void> => {
   try {
     const { data } = await jobApi.applicantsOverTime(jobId, 10);
-    if (data.data.series.length) {
+    if (seq !== undefined && seq !== fetchDetailSeq) return;
+    if (data.data?.series) {
       applicantsChartData.value = {
         series: data.data.series,
-        peak: data.data.peak,
+        peak: data.data.peak ?? null,
       };
+      // Đồng bộ số tổng lượt ứng tuyển nếu backend trả về totalApplicants
+      if (typeof data.data.totalApplicants === 'number' && job.value) {
+        job.value.appliesCount = data.data.totalApplicants;
+      }
     }
   } catch {
-    // Giữ mockup fallback — chart vẫn render được.
+    // Khi gọi lỗi: giữ nguyên dữ liệu hiện tại, không xoá chart
   }
 };
 
 // ============================================================================
 // Tab state + Company detail
 // ============================================================================
-type ActiveTab = 'overview' | 'company';
+type ActiveTab = 'overview' | 'company' | 'feedback';
 const activeTab = ref<ActiveTab>('overview');
 
 const company = ref<Company | null>(null);
@@ -770,7 +838,7 @@ const appliedCvIds = computed(() =>
   applicationList.value.map((a) => a.cvId).filter((id): id is string => Boolean(id)),
 );
 
-const fetchMyApplicationStatus = async (): Promise<void> => {
+const fetchMyApplicationStatus = async (seq?: number): Promise<void> => {
   if (!isCandidateLoggedIn.value || !jobSlug.value) {
     applicationList.value = [];
     return;
@@ -778,11 +846,15 @@ const fetchMyApplicationStatus = async (): Promise<void> => {
   loadingApplicationStatus.value = true;
   try {
     const { data } = await jobApi.myApplicationStatus(jobSlug.value);
+    if (seq !== undefined && seq !== fetchDetailSeq) return;
     applicationList.value = data.data;
   } catch {
+    if (seq !== undefined && seq !== fetchDetailSeq) return;
     applicationList.value = [];
   } finally {
-    loadingApplicationStatus.value = false;
+    if (seq === undefined || seq === fetchDetailSeq) {
+      loadingApplicationStatus.value = false;
+    }
   }
 };
 
@@ -885,13 +957,14 @@ const canRateFeedback = computed(
   () => isCandidateLoggedIn.value && applicationList.value.length > 0,
 );
 
-const fetchMyFeedback = async (): Promise<void> => {
+const fetchMyFeedback = async (seq?: number): Promise<void> => {
   if (!isCandidateLoggedIn.value || !job.value) {
     myFeedback.value = null;
     return;
   }
   try {
     const { data } = await jobApi.myFeedback(job.value.id);
+    if (seq !== undefined && seq !== fetchDetailSeq) return;
     myFeedback.value = data.data;
     if (myFeedback.value) {
       feedbackRating.value = myFeedback.value.rating;
@@ -901,6 +974,7 @@ const fetchMyFeedback = async (): Promise<void> => {
       feedbackComment.value = '';
     }
   } catch {
+    if (seq !== undefined && seq !== fetchDetailSeq) return;
     myFeedback.value = null;
   }
 };
@@ -926,22 +1000,25 @@ const submitFeedback = async (): Promise<void> => {
       comment: feedbackComment.value.trim() || null,
     });
     myFeedback.value = data.data;
-    await fetchDetail();
+    // m-01 fix: Thay vì gọi lại fetchDetail() (làm tăng views_count), gọi listFeedbacks để cập nhật danh sách và stats
+    try {
+      const fbRes = await jobApi.listFeedbacks(job.value.id);
+      if (job.value) {
+        job.value.feedbacks = fbRes.data.data;
+        job.value.feedbackStats = fbRes.data.stats;
+      }
+    } catch {
+      // ignore
+    }
     toast.push({
       variant: 'success',
       title: isEditingFeedback.value ? 'Đã cập nhật đánh giá' : 'Cảm ơn bạn đã đánh giá',
     });
   } catch (err: unknown) {
-    const status =
-      err && typeof err === 'object' && 'response' in err
-        ? (err as { response?: { status?: number; data?: { code?: string } } }).response?.status
-        : undefined;
-    const code =
-      err && typeof err === 'object' && 'response' in err
-        ? (err as { response?: { data?: { code?: string } } }).response?.data?.code
-        : undefined;
+    const code = extractErrorCode(err);
+    const status = err instanceof HttpError ? err.statusCode : undefined;
 
-    if (status === 403 && code === 'NOT_APPLIED') {
+    if (code === 'NOT_APPLIED' || (status === 403 && code === 'NOT_APPLIED')) {
       toast.push({
         variant: 'info',
         title: 'Bạn cần ứng tuyển trước',
@@ -966,7 +1043,7 @@ const cancelEditFeedback = (): void => {
 </script>
 
 <template>
-  <div class="h-full bg-white">
+  <div class="h-full bg-white font-poppins">
     <!-- ============ Loading ============ -->
     <div
       v-if="loading && !job"
@@ -983,15 +1060,27 @@ const cancelEditFeedback = (): void => {
       <div class="w-12 h-12 rounded-full bg-red-50 flex items-center justify-center mb-3">
         <AlertCircle class="w-6 h-6 text-red-500" />
       </div>
-      <h3 class="text-sm font-semibold text-[#0F172A]">Không tải được chi tiết job</h3>
-      <p class="text-xs text-[#64748B] mt-1">{{ error ?? 'Job không tồn tại hoặc đã bị đóng.' }}</p>
-      <button
-        type="button"
-        class="mt-4 px-3 py-1.5 text-xs rounded-md border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB] transition"
-        @click="goBack"
-      >
-        Quay lại
-      </button>
+      <h3 class="text-sm font-semibold text-[#0F172A]">
+        {{ isNotFound ? 'Tin tuyển dụng không tồn tại' : 'Không tải được tin tuyển dụng' }}
+      </h3>
+      <p class="text-xs text-[#64748B] mt-1">{{ error ?? 'Vui lòng thử lại sau.' }}</p>
+      <div class="mt-4 flex items-center gap-2">
+        <button
+          v-if="!isNotFound"
+          type="button"
+          class="px-3 py-1.5 text-xs rounded-md bg-[#1677FF] text-white hover:bg-[#1565D8] transition font-medium"
+          @click="fetchDetail"
+        >
+          Thử lại
+        </button>
+        <button
+          type="button"
+          class="px-3 py-1.5 text-xs rounded-md border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB] transition"
+          @click="goBack"
+        >
+          Quay lại
+        </button>
+      </div>
     </div>
 
     <!-- ============ Main content ============ -->
@@ -1017,77 +1106,119 @@ const cancelEditFeedback = (): void => {
               {{ compactNumber(job.appliesCount) }} Lượt ứng tuyển
             </span>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-1.5 shrink-0">
+            <!-- Nút Previous Job -->
             <button
               type="button"
-              aria-label="Trợ giúp"
-              title="Trợ giúp"
-              class="h-8 w-8 grid place-items-center rounded-md border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB]"
+              @click="goToPrevJob"
+              :disabled="!prevJob"
+              class="w-7 h-7 rounded-full border border-gray-200 bg-white flex items-center justify-center transition-colors shadow-2xs"
+              :class="prevJob ? 'text-gray-600 hover:text-gray-900 hover:bg-gray-50 cursor-pointer' : 'text-gray-300 opacity-40 cursor-not-allowed select-none bg-gray-50'"
+              :title="prevJob ? `Job trước: ${prevJob.title}` : 'Không có job trước đó'"
             >
-              <HelpCircle class="w-4 h-4" />
+              <ChevronLeft class="h-3.5 w-3.5" />
             </button>
+
+            <!-- Nút Next Job -->
             <button
               type="button"
-              class="h-8 px-3.5 rounded-md bg-[#1677FF] text-white text-[12px] font-medium hover:bg-[#0E5FD9] transition inline-flex items-center gap-1.5"
-              @click="onApply"
+              @click="goToNextJob"
+              :disabled="!nextJob"
+              class="w-7 h-7 rounded-full border border-gray-200 bg-white flex items-center justify-center transition-colors shadow-2xs"
+              :class="nextJob ? 'text-gray-600 hover:text-gray-900 hover:bg-gray-50 cursor-pointer' : 'text-gray-300 opacity-40 cursor-not-allowed select-none bg-gray-50'"
+              :title="nextJob ? `Job tiếp theo: ${nextJob.title}` : 'Không có job tiếp theo'"
             >
-              <Send class="w-3.5 h-3.5" />
-              Ứng tuyển
+              <ChevronRight class="h-3.5 w-3.5" />
             </button>
+
+            <!-- Nút Yêu thích (Favorite) -->
+            <button
+              type="button"
+              @click="onSave"
+              class="w-7 h-7 rounded-full border border-gray-200 bg-white flex items-center justify-center hover:bg-red-50 transition-colors cursor-pointer shadow-2xs"
+              :title="saved ? 'Bỏ yêu thích' : 'Yêu thích'"
+            >
+              <Heart
+                class="h-3.5 w-3.5 transition-colors"
+                :class="saved ? 'fill-[#ef4444] text-[#ef4444]' : 'text-gray-400 hover:text-[#ef4444]'"
+              />
+            </button>
+
+            <!-- Nút Share -->
+            <button
+              type="button"
+              @click="onShare"
+              class="w-7 h-7 rounded-lg border border-gray-200 bg-white flex items-center justify-center text-gray-500 hover:bg-gray-50 hover:text-gray-700 transition-colors cursor-pointer shadow-2xs"
+              title="Chia sẻ tin tuyển dụng"
+            >
+              <Share2 class="h-3.5 w-3.5" />
+            </button>
+
+            <!-- Nút More actions (...) với dropdown -->
             <div class="relative" ref="moreBtnEl">
               <button
                 type="button"
-                aria-label="More"
-                title="Thêm"
-                class="h-8 w-8 grid place-items-center rounded-md border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB]"
+                aria-label="More actions"
+                title="Thao tác khác"
+                class="w-7 h-7 grid place-items-center rounded-lg border border-gray-200 bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-700 transition cursor-pointer shadow-2xs"
                 @click.stop="moreMenuOpen = !moreMenuOpen"
               >
-                <MoreHorizontal class="w-4 h-4" />
+                <MoreHorizontal class="w-3.5 h-3.5" />
               </button>
               <Transition name="more">
                 <div
                   v-if="moreMenuOpen"
-                  class="absolute right-0 top-10 z-30 w-48 rounded-lg border border-[#EEF1F5] bg-white shadow-lg py-1 text-[12.5px]"
+                  class="absolute right-0 top-full mt-1 z-30 w-44 rounded-lg border border-gray-200 bg-white shadow-md py-1 text-xs"
                 >
-                  <button
-                    type="button"
-                    class="w-full flex items-center gap-2 px-3 py-2 hover:bg-[#F8FAFB] text-[#334155] transition"
-                    @click="onSave"
-                  >
-                    <Bookmark v-if="!saved" class="w-3.5 h-3.5" />
-                    <BookmarkCheck v-else class="w-3.5 h-3.5 text-[#1677FF]" />
-                    {{ saved ? 'Bỏ lưu job' : 'Lưu job' }}
-                  </button>
                   <button
                     v-if="isCandidateLoggedIn && job.postedBy"
                     type="button"
-                    class="w-full flex items-center gap-2 px-3 py-2 hover:bg-[#F8FAFB] text-[#334155] transition"
+                    class="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 text-gray-700 transition cursor-pointer"
                     @click.stop="toggleChat"
                   >
-                    <MessageCircle class="w-3.5 h-3.5" />
+                    <MessageCircle class="w-3.5 h-3.5 text-blue-500" />
                     Nhắn nhanh
                   </button>
                   <button
                     type="button"
-                    class="w-full flex items-center gap-2 px-3 py-2 hover:bg-[#F8FAFB] text-[#334155] transition"
-                    @click="onShare"
-                  >
-                    <Share2 class="w-3.5 h-3.5" />
-                    Chia sẻ
-                  </button>
-                  <div class="my-1 border-t border-[#EEF1F5]"></div>
-                  <button
-                    type="button"
-                    class="w-full flex items-center gap-2 px-3 py-2 hover:bg-[#F8FAFB] text-[#334155] transition"
+                    class="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-gray-50 text-gray-700 transition cursor-pointer"
                     @click="scrollToFeedback"
                   >
-                    <Star class="w-3.5 h-3.5" />
+                    <Star class="w-3.5 h-3.5 text-amber-500" />
                     Đánh giá
                   </button>
                 </div>
               </Transition>
             </div>
+
+            <!-- Nút Ứng tuyển -->
+            <button
+              type="button"
+              class="h-7 px-3 rounded-lg bg-[#1677FF] text-white text-xs font-semibold hover:bg-[#0E5FD9] transition inline-flex items-center gap-1.5 shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-[#1677FF] ml-0.5 cursor-pointer"
+              :disabled="!canApply"
+              :title="!canApply ? 'Job này hiện không nhận hồ sơ' : undefined"
+              @click="onApply"
+            >
+              <Send class="w-3 h-3" />
+              Ứng tuyển
+            </button>
           </div>
+        </div>
+
+        <!-- Banner job hết hạn / không nhận hồ sơ (TASK 1 step 8) -->
+        <div
+          v-if="isExpiredJob || !canApply"
+          class="mb-3 flex items-start gap-2 p-3 rounded-lg border text-xs"
+          :class="isExpiredJob
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
+            : 'bg-slate-50 border-[#EEF1F5] text-slate-700'"
+        >
+          <AlertCircle class="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          <span>
+            {{ isExpiredJob
+              ? 'Tin tuyển dụng đã hết hạn.'
+              : 'Tin tuyển dụng này hiện không nhận hồ sơ mới.' }}
+          </span>
         </div>
 
         <!-- Tabs -->
@@ -1106,13 +1237,32 @@ const cancelEditFeedback = (): void => {
             </button>
 
             <button
-              class="relative py-2.5 text-[12.5px] font-medium transition"
+              class="relative py-2.5 text-[12.5px] font-medium transition cursor-pointer"
               :class="activeTab === 'company' ? 'text-[#1677FF]' : 'text-[#64748B] hover:text-[#334155]'"
               @click="selectTab('company')"
             >
               Công ty
               <span
                 v-if="activeTab === 'company'"
+                class="absolute left-0 right-0 -bottom-px h-[2px] bg-[#1677FF] rounded-full"
+              ></span>
+            </button>
+
+            <button
+              class="relative py-2.5 text-[12.5px] font-medium transition cursor-pointer inline-flex items-center gap-1.5"
+              :class="activeTab === 'feedback' ? 'text-[#1677FF]' : 'text-[#64748B] hover:text-[#334155]'"
+              @click="selectTab('feedback')"
+            >
+              Đánh giá
+              <span
+                v-if="job.feedbackStats && job.feedbackStats.count > 0"
+                class="text-[10.5px] px-1.5 py-0.5 rounded-full font-semibold transition leading-none"
+                :class="activeTab === 'feedback' ? 'bg-[#E6F1FF] text-[#1677FF]' : 'bg-gray-100 text-[#64748B]'"
+              >
+                {{ job.feedbackStats.count }}
+              </span>
+              <span
+                v-if="activeTab === 'feedback'"
                 class="absolute left-0 right-0 -bottom-px h-[2px] bg-[#1677FF] rounded-full"
               ></span>
             </button>
@@ -1179,9 +1329,9 @@ const cancelEditFeedback = (): void => {
                   </div>
                 </div>
                 <div>
-                  <div class="text-[10.5px] text-[#64748B] mb-0.5">Yêu cầu</div>
+                    <div class="text-[10.5px] text-[#64748B] mb-0.5">Cấp bậc</div>
                   <div class="text-[12.5px] font-semibold text-[#0F172A]">
-                    {{  '—' }}
+                    {{ formatJobLevel(job.jobLevel) || '—' }}
                   </div>
                 </div>
               </div>
@@ -1220,9 +1370,9 @@ const cancelEditFeedback = (): void => {
                   Đăng vào: {{ publishedLabel }}
                 </div>
               </div>
-              <!-- Chart SVG — render dynamic từ `applicantsChartData` (API hoặc mockup fallback) -->
+              <!-- Chart SVG — render dynamic từ `applicantsChartData` nếu có data, hoặc hiện empty state -->
               <div class="h-[210px] w-full mt-1">
-                <svg viewBox="0 0 720 210" class="w-full h-full" preserveAspectRatio="none">
+                <svg v-if="hasChartData" viewBox="0 0 720 210" class="w-full h-full" preserveAspectRatio="none">
                   <defs>
                     <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stop-color="#1677FF" stop-opacity="0.28" />
@@ -1275,13 +1425,21 @@ const cancelEditFeedback = (): void => {
                       y="204">{{ p.date }}</text>
                   </g>
                 </svg>
+                <div
+                  v-else
+                  class="h-full flex flex-col items-center justify-center text-center rounded-lg border border-dashed border-[#EEF1F5] bg-[#F8FAFB]"
+                >
+                  <BarChart3 class="w-8 h-8 text-[#94A3B8] mb-1.5" />
+                  <p class="text-xs font-medium text-[#64748B]">Chưa có dữ liệu ứng tuyển</p>
+                  <p class="text-[11px] text-[#94A3B8] mt-0.5">Biểu đồ sẽ hiển thị khi có ứng viên nộp hồ sơ</p>
+                </div>
               </div>
             </section>
 
             <!-- Key Responsibilities -->
             <section class="mb-5">
               <h3 class="text-[13.5px] font-semibold text-[#0F172A] mb-2">Yêu cầu công việc</h3>
-              <ul class="space-y-1.5 text-[12.5px] leading-[1.55] text-[#334155]">
+              <ul v-if="visibleResponsibilities.length" class="space-y-1.5 text-[12.5px] leading-[1.55] text-[#334155]">
                 <li
                   v-for="r in visibleResponsibilities"
                   :key="r"
@@ -1291,6 +1449,7 @@ const cancelEditFeedback = (): void => {
                   <span>{{ r }}</span>
                 </li>
               </ul>
+              <p v-else class="text-[12.5px] text-[#94A3B8] italic">Chưa cập nhật</p>
               <button
                 v-if="canExpandResponsibilities"
                 class="mt-2 text-[12px] text-[#334155] hover:text-[#0F172A] hover:underline transition"
@@ -1311,163 +1470,6 @@ const cancelEditFeedback = (): void => {
                 </span>
               </div>
             </section>
-
-            <!-- Feedbacks -->
-            <section
-              ref="feedbackSectionEl"
-              id="feedback-section"
-              class="mt-8 rounded-lg border border-[#EEF1F5] bg-white p-5"
-            >
-              <header class="flex items-center justify-between gap-3 mb-3 flex-wrap">
-                <h3 class="text-[13.5px] font-semibold text-[#0F172A] inline-flex items-center gap-2">
-                  <Star class="w-4 h-4 fill-[#F59E0B] text-[#F59E0B]" />
-                  Đánh giá từ ứng viên
-                </h3>
-                <div v-if="job.feedbackStats.count > 0" class="inline-flex items-center gap-1.5 text-xs">
-                  <span class="inline-flex items-center gap-0.5 text-[#F59E0B] font-bold">
-                    <Star class="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B]" />
-                    {{ job.feedbackStats.average }}
-                  </span>
-                  <span class="text-[#64748B]">({{ job.feedbackStats.count }} lượt)</span>
-                </div>
-              </header>
-
-              <div
-                v-if="isCandidateLoggedIn"
-                class="border border-[#EEF1F5] rounded-lg p-4 bg-[#F8FAFB] mb-4"
-              >
-                <div
-                  v-if="!canRateFeedback"
-                  class="mb-3 flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
-                >
-                  <AlertCircle class="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                  <span>
-                    Bạn cần <strong>ứng tuyển job này bằng ít nhất 1 CV</strong> trước khi đánh giá.
-                  </span>
-                </div>
-                <p class="text-[11px] font-bold tracking-wider text-[#64748B] mb-2.5">
-                  {{ isEditingFeedback ? 'SỬA ĐÁNH GIÁ CỦA BẠN' : 'CHIA SẺ TRẢI NGHIỆM CỦA BẠN' }}
-                </p>
-                <div
-                  class="flex items-center gap-1.5 mb-3 transition"
-                  :class="!canRateFeedback ? 'opacity-50 pointer-events-none' : ''"
-                >
-                  <button
-                    v-for="n in 5"
-                    :key="n"
-                    type="button"
-                    class="p-0 transition hover:scale-110"
-                    :aria-label="`${n} sao`"
-                    :disabled="!canRateFeedback"
-                    @click="feedbackRating = n"
-                  >
-                    <Star
-                      class="w-6 h-6 transition"
-                      :class="n <= feedbackRating
-                        ? 'fill-[#F59E0B] text-[#F59E0B]'
-                        : 'text-[#CBD5E1]'"
-                      :stroke-width="1.5"
-                    />
-                  </button>
-                  <span v-if="feedbackRating > 0" class="ml-2 text-xs font-semibold text-[#334155]">
-                    {{ feedbackRating }}/5
-                  </span>
-                </div>
-                <textarea
-                  v-model="feedbackComment"
-                  rows="3"
-                  maxlength="2000"
-                  :disabled="!canRateFeedback"
-                  placeholder="Cảm nhận của bạn về quy trình tuyển dụng, môi trường làm việc, JD, v.v."
-                  class="w-full text-[13px] font-sans text-[#0F172A] placeholder-[#94A3B8] border border-[#EEF1F5] rounded-[8px] px-3 py-2 focus:outline-none focus:border-[#1677FF] resize-y min-h-[64px] disabled:bg-[#F8FAFB] disabled:cursor-not-allowed"
-                />
-                <div class="mt-2.5 flex items-center justify-between gap-2.5 flex-wrap">
-                  <p class="text-[11px] text-[#64748B]">
-                    Bạn chỉ có thể gửi 1 đánh giá cho job này — có thể chỉnh sửa sau.
-                  </p>
-                  <div class="flex items-center gap-2 shrink-0">
-                    <button
-                      v-if="isEditingFeedback"
-                      type="button"
-                      class="px-3 py-1.5 text-[12.5px] font-semibold rounded-lg border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB] transition"
-                      :disabled="submittingFeedback"
-                      @click="cancelEditFeedback"
-                    >
-                      Huỷ
-                    </button>
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-1.5 px-[18px] py-2 text-[12px] font-bold rounded-md bg-[#1677FF] hover:bg-[#0E5FD9] text-white transition disabled:opacity-50 disabled:cursor-not-allowed"
-                      :disabled="submittingFeedback || feedbackRating < 1 || !canRateFeedback"
-                      @click="submitFeedback"
-                    >
-                      <Loader2 v-if="submittingFeedback" class="w-3.5 h-3.5 animate-spin" />
-                      {{ submittingFeedback
-                        ? 'Đang gửi...'
-                        : (isEditingFeedback ? 'Cập nhật' : 'Gửi đánh giá') }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div
-                v-if="job.feedbacks.length === 0"
-                class="flex flex-col items-center text-center py-5 text-[#94A3B8]"
-              >
-                <Star class="w-[30px] h-[30px] mb-2.5 text-[#E4C876]" :stroke-width="1.6" />
-                <div class="text-[13px] font-bold text-[#334155] mb-0.5">
-                  Hãy là người đầu tiên đánh giá
-                </div>
-                <div class="text-[12px]">Chia sẻ trải nghiệm để giúp ứng viên khác cân nhắc.</div>
-              </div>
-
-              <div v-else class="space-y-3">
-                <article
-                  v-for="fb in job.feedbacks"
-                  :key="fb.id"
-                  class="rounded-lg border p-4 transition"
-                  :class="fb.isMine
-                    ? 'border-[#1677FF]/40 bg-[#E6F1FF]/40'
-                    : 'border-[#EEF1F5] bg-white'"
-                >
-                  <header class="flex items-start justify-between gap-3 mb-2">
-                    <div class="min-w-0 flex-1">
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <p class="text-sm font-semibold text-[#0F172A] truncate">
-                          {{ fb.candidateName ?? 'Ứng viên ẩn danh' }}
-                        </p>
-                        <span
-                          v-if="fb.isMine"
-                          class="text-[10px] font-bold text-[#1677FF] bg-[#E6F1FF] rounded-full px-2 py-0.5"
-                        >
-                          Đánh giá của bạn
-                        </span>
-                      </div>
-                      <p class="text-[11px] text-[#64748B] mt-0.5">
-                        {{ dayjs(fb.createdAt).format('DD/MM/YYYY') }}
-                      </p>
-                    </div>
-                    <div class="inline-flex items-center gap-0.5 shrink-0">
-                      <Star
-                        v-for="n in 5"
-                        :key="n"
-                        class="w-3.5 h-3.5"
-                        :class="n <= fb.rating
-                          ? 'fill-[#F59E0B] text-[#F59E0B]'
-                          : 'text-[#CBD5E1]'"
-                      />
-                    </div>
-                  </header>
-                  <p
-                    v-if="fb.comment"
-                    class="text-sm text-[#334155] whitespace-pre-line leading-[1.7]"
-                  >
-                    {{ fb.comment }}
-                  </p>
-                  <p v-else class="text-xs italic text-[#64748B]">(Không có nhận xét)</p>
-                </article>
-              </div>
-            </section>
           </div>
 
           <!-- ============ Right col ============ -->
@@ -1482,12 +1484,6 @@ const cancelEditFeedback = (): void => {
                     class="ml-1 text-[11px] font-medium text-[#64748B]"
                   >({{ applicationList.length }})</span>
                 </h3>
-                <button
-                  class="h-6 w-6 grid place-items-center rounded-md hover:bg-[#F8FAFB] text-[#64748B]"
-                  aria-label="More"
-                >
-                  <MoreHorizontal class="w-3.5 h-3.5" />
-                </button>
               </div>
 
               <!-- Chưa login -->
@@ -1508,7 +1504,8 @@ const cancelEditFeedback = (): void => {
                 <p class="text-[12px] mb-3">Apply để xem điểm phù hợp của bạn với job này.</p>
                 <button
                   type="button"
-                  class="h-8 px-3.5 rounded-md bg-[#1677FF] text-white text-[12px] font-medium hover:bg-[#0E5FD9] transition"
+                  class="h-8 px-3.5 rounded-md bg-[#1677FF] text-white text-[12px] font-medium hover:bg-[#0E5FD9] transition disabled:opacity-50 disabled:cursor-not-allowed"
+                  :disabled="!canApply"
                   @click="onApply"
                 >Ứng tuyển</button>
               </div>
@@ -1531,15 +1528,6 @@ const cancelEditFeedback = (): void => {
                         {{ app.cvTitle ?? '(CV đã xoá)' }}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      class="shrink-0 h-6 w-6 grid place-items-center rounded-md hover:bg-white text-[#64748B]"
-                      :aria-label="`Xem chi tiết đơn ${app.cvTitle ?? ''}`"
-                      :title="`Mở chi tiết đơn ${app.cvTitle ?? ''}`"
-                      @click="goToMyApplication(app.applicationId)"
-                    >
-                      <MoreHorizontal class="w-3.5 h-3.5" />
-                    </button>
                   </header>
 
                   <!-- Ready: hiển thị điểm + 3 bars + criteria list -->
@@ -1639,9 +1627,215 @@ const cancelEditFeedback = (): void => {
         </template>
         <!-- /Overview tab -->
 
-        <!-- Company_test tab — embed TechNovaMockupView để xem nhanh UI mock -->
+        <!-- Company tab — nhúng profile công ty; nút "Khám phá dự án" emit
+             openChat → parent mở popover nhắn nhanh có sẵn -->
         <template v-if="activeTab === 'company'">
-          <TechNovaMockupView :company-id="job?.companyId ?? null" />
+          <TechNovaMockupView
+            :company-id="job?.companyId ?? null"
+            @open-chat="toggleChat"
+          />
+        </template>
+
+        <!-- Feedback tab -->
+        <template v-if="activeTab === 'feedback'">
+          <div class="grid grid-cols-12 gap-5 pb-8">
+            <!-- Left col: feedback list & form -->
+            <div class="col-span-12 lg:col-span-8 min-w-0">
+              <section
+                ref="feedbackSectionEl"
+                id="feedback-section"
+                class="rounded-xl border border-[#EEF1F5] bg-white p-5 shadow-2xs"
+              >
+                <header class="flex items-center justify-between gap-3 mb-4 flex-wrap border-b border-[#EEF1F5] pb-3">
+                  <div>
+                    <h3 class="text-[14px] font-semibold text-[#0F172A] inline-flex items-center gap-2">
+                      <Star class="w-4 h-4 fill-[#F59E0B] text-[#F59E0B]" />
+                      Đánh giá từ ứng viên
+                    </h3>
+                    <p class="text-[11.5px] text-[#64748B] mt-0.5">
+                      Trải nghiệm thực tế về môi trường làm việc và quy trình phỏng vấn.
+                    </p>
+                  </div>
+                  <div v-if="job.feedbackStats && job.feedbackStats.count > 0" class="inline-flex items-center gap-1.5 text-xs bg-amber-50 border border-amber-200/60 px-2.5 py-1 rounded-full">
+                    <span class="inline-flex items-center gap-0.5 text-[#F59E0B] font-bold">
+                      <Star class="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B]" />
+                      {{ job.feedbackStats.average }}
+                    </span>
+                    <span class="text-[#64748B]">({{ job.feedbackStats.count }} lượt)</span>
+                  </div>
+                </header>
+
+                <!-- Chưa apply (đã đăng nhập): chỉ banner nhắc — không render form -->
+                <div
+                  v-if="isCandidateLoggedIn && !canRateFeedback"
+                  class="mb-4 flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900"
+                >
+                  <AlertCircle class="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                  <span>
+                    Bạn cần <strong>ứng tuyển job này bằng ít nhất 1 CV</strong> trước khi đánh giá.
+                  </span>
+                </div>
+
+                <!-- Form đánh giá — chỉ hiện khi đã apply -->
+                <div
+                  v-else-if="canRateFeedback"
+                  class="border border-[#EEF1F5] rounded-lg p-4 bg-[#F8FAFB] mb-4"
+                >
+                  <p class="text-[11px] font-bold tracking-wider text-[#64748B] mb-2.5">
+                    {{ isEditingFeedback ? 'SỬA ĐÁNH GIÁ CỦA BẠN' : 'CHIA SẺ TRẢI NGHIỆM CỦA BẠN' }}
+                  </p>
+                  <div
+                    class="flex items-center gap-1.5 mb-3 transition"
+                    :class="!canRateFeedback ? 'opacity-50 pointer-events-none' : ''"
+                  >
+                    <button
+                      v-for="n in 5"
+                      :key="n"
+                      type="button"
+                      class="p-0 transition hover:scale-110 cursor-pointer"
+                      :aria-label="`${n} sao`"
+                      :disabled="!canRateFeedback"
+                      @click="feedbackRating = n"
+                    >
+                      <Star
+                        class="w-6 h-6 transition"
+                        :class="n <= feedbackRating
+                          ? 'fill-[#F59E0B] text-[#F59E0B]'
+                          : 'text-[#CBD5E1]'"
+                        :stroke-width="1.5"
+                      />
+                    </button>
+                    <span v-if="feedbackRating > 0" class="ml-2 text-xs font-semibold text-[#334155]">
+                      {{ feedbackRating }}/5
+                    </span>
+                  </div>
+                  <textarea
+                    v-model="feedbackComment"
+                    rows="3"
+                    maxlength="2000"
+                    :disabled="!canRateFeedback"
+                    placeholder="Cảm nhận của bạn về quy trình tuyển dụng, môi trường làm việc, JD, v.v."
+                    class="w-full text-[13px] font-sans text-[#0F172A] placeholder-[#94A3B8] border border-[#EEF1F5] rounded-[8px] px-3 py-2 focus:outline-none focus:border-[#1677FF] resize-y min-h-[64px] disabled:bg-[#F8FAFB] disabled:cursor-not-allowed bg-white"
+                  />
+                  <div class="mt-2.5 flex items-center justify-between gap-2.5 flex-wrap">
+                    <p class="text-[11px] text-[#64748B]">
+                      Bạn chỉ có thể gửi 1 đánh giá cho job này — có thể chỉnh sửa sau.
+                    </p>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        v-if="isEditingFeedback"
+                        type="button"
+                        class="px-3 py-1.5 text-[12.5px] font-semibold rounded-lg border border-[#EEF1F5] bg-white text-[#334155] hover:bg-[#F8FAFB] transition cursor-pointer"
+                        :disabled="submittingFeedback"
+                        @click="cancelEditFeedback"
+                      >
+                        Huỷ
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 px-[18px] py-2 text-[12px] font-bold rounded-md bg-[#1677FF] hover:bg-[#0E5FD9] text-white transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                        :disabled="submittingFeedback || feedbackRating < 1 || !canRateFeedback"
+                        @click="submitFeedback"
+                      >
+                        <Loader2 v-if="submittingFeedback" class="w-3.5 h-3.5 animate-spin" />
+                        {{ submittingFeedback
+                          ? 'Đang gửi...'
+                          : (isEditingFeedback ? 'Cập nhật' : 'Gửi đánh giá') }}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  v-if="job.feedbacks.length === 0"
+                  class="flex flex-col items-center text-center py-10 text-[#94A3B8]"
+                >
+                  <Star class="w-[36px] h-[36px] mb-2.5 text-[#E4C876]" :stroke-width="1.6" />
+                  <div class="text-[13.5px] font-bold text-[#334155] mb-0.5">
+                    Hãy là người đầu tiên đánh giá
+                  </div>
+                  <div class="text-[12px]">Chia sẻ trải nghiệm để giúp ứng viên khác có cái nhìn rõ hơn.</div>
+                </div>
+
+                <div v-else class="space-y-3">
+                  <article
+                    v-for="fb in job.feedbacks"
+                    :key="fb.id"
+                    class="rounded-lg border p-4 transition"
+                    :class="fb.isMine
+                      ? 'border-[#1677FF]/40 bg-[#E6F1FF]/40'
+                      : 'border-[#EEF1F5] bg-white'"
+                  >
+                    <header class="flex items-start justify-between gap-3 mb-2">
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <p class="text-sm font-semibold text-[#0F172A] truncate">
+                            {{ fb.candidateName ?? 'Ứng viên ẩn danh' }}
+                          </p>
+                          <span
+                            v-if="fb.isMine"
+                            class="text-[10px] font-bold text-[#1677FF] bg-[#E6F1FF] rounded-full px-2 py-0.5"
+                          >
+                            Đánh giá của bạn
+                          </span>
+                        </div>
+                        <p class="text-[11px] text-[#64748B] mt-0.5">
+                          {{ dayjs(fb.createdAt).format('DD/MM/YYYY') }}
+                        </p>
+                      </div>
+                      <div class="inline-flex items-center gap-0.5 shrink-0">
+                        <Star
+                          v-for="n in 5"
+                          :key="n"
+                          class="w-3.5 h-3.5"
+                          :class="n <= fb.rating
+                            ? 'fill-[#F59E0B] text-[#F59E0B]'
+                            : 'text-[#CBD5E1]'"
+                        />
+                      </div>
+                    </header>
+                    <p
+                      v-if="fb.comment"
+                      class="text-sm text-[#334155] whitespace-pre-line leading-[1.7]"
+                    >
+                      {{ fb.comment }}
+                    </p>
+                    <p v-else class="text-xs italic text-[#64748B]">(Không có nhận xét)</p>
+                  </article>
+                </div>
+              </section>
+            </div>
+
+            <!-- Right col: Rating breakdown / summary card -->
+            <aside class="col-span-12 lg:col-span-4 min-w-0">
+              <div class="rounded-xl border border-[#EEF1F5] bg-white p-5 shadow-2xs space-y-4">
+                <h4 class="text-[13.5px] font-semibold text-[#0F172A]">Tổng quan đánh giá</h4>
+                <div class="flex items-center gap-3.5">
+                  <div class="text-3xl font-extrabold text-[#F59E0B]">
+                    {{ job.feedbackStats?.average ?? '0.0' }}
+                  </div>
+                  <div>
+                    <div class="flex items-center gap-0.5 text-[#F59E0B]">
+                      <Star
+                        v-for="n in 5"
+                        :key="n"
+                        class="w-4 h-4"
+                        :class="n <= Math.round(job.feedbackStats?.average ?? 0)
+                          ? 'fill-[#F59E0B] text-[#F59E0B]'
+                          : 'text-[#CBD5E1]'"
+                      />
+                    </div>
+                    <p class="text-xs text-[#64748B] mt-0.5">
+                      {{ job.feedbackStats?.count ?? 0 }} lượt đánh giá
+                    </p>
+                  </div>
+                </div>
+                <div class="border-t border-[#EEF1F5] pt-3 text-xs text-[#64748B] leading-relaxed">
+                  Đánh giá được chia sẻ bởi những ứng viên đã ứng tuyển vào vị trí này, phản ánh mức độ hài lòng về thông tin tuyển dụng và quy trình ứng tuyển.
+                </div>
+              </div>
+            </aside>
+          </div>
         </template>
         </div>
       </main>

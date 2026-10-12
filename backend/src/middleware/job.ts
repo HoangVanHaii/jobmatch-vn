@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 const jobLevelEnum = z.enum(['intern', 'fresher', 'junior', 'mid', 'senior', 'lead', 'manager']);
 const jobTypeEnum  = z.enum(['full-time', 'part-time', 'contract', 'internship', 'freelance']);
+const workTypeEnum = z.enum(['remote', 'onsite', 'hybrid']);
 const jobStatusEnum = z.enum(['draft', 'pending', 'ai_scanning', 'ai_flagged', 'live', 'expired', 'closed']);
 /** Mirror `hiring_status` enum ở DB (migration 0038). Dùng cho badge UI
  *  JobSearchView — employer set lúc tạo/sửa job, không auto compute. */
@@ -29,14 +30,13 @@ export const jobIdParamsSchema = z.object({
 });
 
 // Slug params — URL-friendly identifier dùng cho route `/jobs/by-slug/:slug`.
-// Ràng buộc: chỉ chấp nhận `[a-z0-9-]`, độ dài 3-120. Không nhận UUID ở đây
-// để tránh nhầm lẫn giữa 2 endpoint.
+// Hỗ trợ cả slug thông thường lẫn UUID.
 export const jobSlugParamsSchema = z.object({
   slug: z
     .string()
-    .min(3)
+    .min(1)
     .max(120)
-    .regex(/^[a-z0-9-]+$/, 'slug không hợp lệ'),
+    .regex(/^[a-zA-Z0-9_-]+$/, 'slug không hợp lệ'),
 });
 
 /**
@@ -47,11 +47,35 @@ export const jobApplicantsOverTimeQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(90).default(10),
 });
 
+/**
+ * Query param multi-value cho jobType/jobLevel — filter multi-select trên
+ * trang việc làm (`?jobType=full-time,internship`). Chấp nhận:
+ *  - single string (request cũ `?jobType=full-time`) → mảng 1 phần tử
+ *  - CSV string `a,b` → split + trim + bỏ rỗng + dedupe
+ *  - array từ Express khi query key bị lặp (`?jobType=a&jobType=b`)
+ * Sau parse: rỗng hoàn toàn → `undefined` (không filter, không 400 cho
+ * `?jobType=`); mỗi phần tử vẫn do `item` (z.enum) validate chặt → giá trị
+ * lạ trả 400. Pattern split-CSV reuse từ `status` ở jobListQuerySchema.
+ */
+const csvEnumArray = <T extends z.ZodTypeAny>(item: T, max: number) =>
+  z.preprocess(
+    (v) => {
+      if (v === undefined || v === null) return undefined;
+      const raw = Array.isArray(v)
+        ? v.flatMap((x) => String(x).split(','))
+        : String(v).split(',');
+      const list = Array.from(new Set(raw.map((s) => s.trim()).filter(Boolean)));
+      return list.length > 0 ? list : undefined;
+    },
+    z.array(item).max(max).optional(),
+  );
+
 
 export const jobListQuerySchema = z.object({
   search: z.string().min(1).optional(),
-  jobLevel: jobLevelEnum.optional(),
-  jobType: jobTypeEnum.optional(),
+  // Multi-select (CSV/repeated-key) — BE lọc bằng IN; single cũ vẫn parse được.
+  jobLevel: csvEnumArray(jobLevelEnum, 7),
+  jobType: csvEnumArray(jobTypeEnum, 5),
 
   /**
    * Filter theo status job. Có thể truyền nhiều giá trị phân cách dấu phẩy,
@@ -79,13 +103,7 @@ export const jobListQuerySchema = z.object({
    *  2, backend dùng overlap semantics (job.salary_max >= user.salary_min
    *  AND job.salary_min <= user.salary_max) — chuẩn LinkedIn/Indeed UX. */
   salaryMax: z.coerce.number().int().nonnegative().optional(),
-  // Lưu ý: KHÔNG dùng z.coerce.boolean() — nó dùng Boolean(value) của JS,
-  // mọi string non-empty (kể cả "false") đều trả về true. Phải preprocess
-  // thủ công để parse "false" thành boolean false.
-  remoteOk: z.preprocess(
-    (v) => (v === 'true' ? true : v === 'false' ? false : v),
-    z.boolean().optional(),
-  ),
+  workType: workTypeEnum.optional(),
   industry: z.string().min(1).max(100).optional(),
 
   page: z.coerce.number().int().positive().default(1),
@@ -116,6 +134,7 @@ export const jobSemanticSearchQuerySchema = z.object({
   locationCity: z.string().min(1).max(100).optional(),
   jobLevel: jobLevelEnum.optional(),
   jobType: jobTypeEnum.optional(),
+  workType: workTypeEnum.optional(),
   limit: z.coerce.number().int().positive().max(100).default(20),
 });
 
@@ -134,7 +153,7 @@ export const jobCreateSchema = z
     salaryCurrency: z.string().length(3).default('VND'),
     salaryVisible: z.boolean().default(true),
     location: locationSchema,
-    remoteOk: z.boolean().default(false),
+    workType: workTypeEnum.default('onsite'),
     experienceYearsMin: z.coerce.number().int().nonnegative().optional(),
     experienceYearsMax: z.coerce.number().int().nonnegative().optional(),
     requiredSkills: skillsSchema.optional().default([]),
@@ -146,12 +165,19 @@ export const jobCreateSchema = z
      * JobSearchView. Default 'normal' = không badge. Xem HiringStatus + migration 0038.
      */
     hiringStatus: hiringStatusEnum.default('normal'),
+    assignedTo: z.string().uuid().optional(),
     extraData: z.record(z.unknown()).default({}),
   })
   .refine(
     (d) => d.salaryMin === undefined || d.salaryMax === undefined || d.salaryMax >= d.salaryMin,
     { message: 'salaryMax phải >= salaryMin', path: ['salaryMax'] },
   );
+
+// Body PATCH /jobs/:id/assign — Owner gán tin tuyển dụng cho nhân viên
+export const jobAssignSchema = z.object({
+  assignedTo: z.string().uuid({ message: 'assignedTo phải là UUID hợp lệ của nhân viên' }),
+});
+export type JobAssignBody = z.infer<typeof jobAssignSchema>;
 
 // Body PATCH /jobs/:id — không cho đổi companyId
 export const jobUpdateSchema = z
@@ -168,11 +194,11 @@ export const jobUpdateSchema = z
     salaryCurrency: z.string().length(3).optional(),
     salaryVisible: z.boolean().optional(),
     location: locationSchema,
-    remoteOk: z.boolean().optional(),
+    workType: workTypeEnum.optional(),
     experienceYearsMin: z.coerce.number().int().nonnegative().optional(),
     experienceYearsMax: z.coerce.number().int().nonnegative().optional(),
-    requiredSkills: skillsSchema.optional().default([]),
-    niceToHaveSkills: skillsSchema.optional().default([]),
+    requiredSkills: skillsSchema.optional(),
+    niceToHaveSkills: skillsSchema.optional(),
     deadline: z.string().datetime().optional(),
     status: jobStatusEnum.optional(),
     /** Cập nhật badge status — xem createSchema. Optional để không phá patch. */

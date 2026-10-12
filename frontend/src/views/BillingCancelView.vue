@@ -26,6 +26,7 @@ import { useAuthStore } from '@stores/auth';
 import { connectSocket } from '@services/socket';
 import { usePaymentUpdates } from '@composables/usePaymentUpdates';
 import type { Payment } from '@/types/payment';
+import { formatDate } from '@/utils/format';
 import {
   CircleCheck,
   CircleAlert,
@@ -199,20 +200,11 @@ const formattedAmount = computed<string>(() => {
   return Number(payment.value.amountVnd).toLocaleString('vi-VN') + 'đ';
 });
 
-const formattedDate = computed<string>(() => {
-  if (!payment.value?.createdAt) return '';
-  return new Date(payment.value.createdAt).toLocaleString('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-});
+const formattedDate = computed<string>(() => formatDate(payment.value?.createdAt));
 </script>
 
 <template>
-  <div class="max-w-2xl mx-auto px-4 py-8 md:py-12">
+  <div class="font-poppins max-w-2xl mx-auto px-4 py-8 md:py-12">
     <!-- ============ LOADING ============ -->
     <div v-if="status === 'loading'" class="bg-white rounded-2xl border border-slate-200 shadow-sm p-10 text-center">
       <div class="inline-flex items-center justify-center w-16 h-16 rounded-full bg-blue-50 mb-5">

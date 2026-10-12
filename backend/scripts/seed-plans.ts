@@ -46,8 +46,13 @@ import { logger } from '../src/config/logger';
 
 /**
  * Features JSON theo convention backend — `usageLogService.createOrIncrementUsage`
- * resolve quota qua các key: apply, job_post, ai_cv_parsed, ai_cv_analysis,
- * job_generation. Đổi key ở đây cần đổi cả ở service.
+ * resolve quota qua các key: job_post, ai_cv_parsed, ai_cv_analysis,
+ * ai_cv_match, job_generation. Đổi key ở đây cần đổi cả ở service.
+ *
+ * ⚠️ `ai_cv_match` là quota cho AI matching khi candidate nộp hồ sơ — TRƯỚC
+ * đây key này KHÔNG có trong features của mọi gói → `resolveFeatureLimit`
+ * trả 0 → mọi cv-match job rơi nhánh quota_exceeded (matching chết). Bắt
+ * buộc phải có key này trong mọi gói.
  *
  * Drizzle `jsonb` với `$type<Record<string, unknown>>()` yêu cầu index
  * signature → dùng type này (không phải interface khai báo field cụ thể)
@@ -64,7 +69,7 @@ interface PlanSeed {
     | 'premium-yearly'
     | 'professional-yearly';
   name: string;
-  description: string;
+  description: { candidate: string; employer: string };
   /** Drizzle `numeric(15,0)` chỉ nhận string ở type-level — pg driver convert
    *  sang decimal/string khi bind. Truyền số cũng work runtime nhưng TS reject. */
   priceVnd: string;
@@ -76,12 +81,25 @@ interface PlanSeed {
 /** Mô tả marketing dùng chung cho gói tháng và gói năm cùng tier. */
 type TierCode = 'free' | 'premium' | 'professional';
 
-const DESCRIPTIONS: Record<TierCode, string> = {
-  free: 'Phù hợp với người mới bắt đầu tìm việc, cung cấp các công cụ cần thiết để hỗ trợ quá trình ứng tuyển và cải thiện CV.',
-  premium:
-    'Phù hợp với người tìm việc thường xuyên, hỗ trợ bạn sử dụng các công cụ ứng tuyển và tối ưu CV hiệu quả hơn.',
-  professional:
-    'Phù hợp với người đang tích cực tìm việc và cần sử dụng thường xuyên các công cụ hỗ trợ ứng tuyển và phân tích CV.',
+const DESCRIPTIONS: Record<TierCode, { candidate: string; employer: string }> = {
+  free: {
+    candidate:
+      'Phù hợp với người mới bắt đầu tìm việc, cung cấp các công cụ cần thiết để hỗ trợ quá trình ứng tuyển và cải thiện CV.',
+    employer:
+      'Phù hợp với nhà tuyển dụng trải nghiệm đăng tin, làm quen với quy trình tuyển dụng và quản lý hồ sơ ứng viên.',
+  },
+  premium: {
+    candidate:
+      'Phù hợp với người tìm việc thường xuyên, hỗ trợ bạn sử dụng các công cụ ứng tuyển và tối ưu CV hiệu quả hơn.',
+    employer:
+      'Phù hợp với doanh nghiệp vừa và nhỏ, hỗ trợ đăng việc làm định kỳ, tạo JD bằng AI và tìm ứng viên chất lượng.',
+  },
+  professional: {
+    candidate:
+      'Phù hợp với người đang tích cực tìm việc và cần sử dụng thường xuyên các công cụ hỗ trợ ứng tuyển và phân tích CV.',
+    employer:
+      'Phù hợp với doanh nghiệp tuyển dụng liên tục, tối ưu quy trình tuyển dụng với lượng tin đăng lớn và hỗ trợ AI toàn diện.',
+  },
 };
 
 // ⚠️ GIÁ TEST — giảm 4x so với giá production để tiện test payment.
@@ -98,10 +116,10 @@ const planSeeds: PlanSeed[] = [
     priceVnd: '0',
     durationDays: 30,
     features: {
-      apply: 20,
       job_post: 5,
       ai_cv_parsed: 5,
       ai_cv_analysis: 10,
+      ai_cv_match: 10,
       job_generation: 5,
     },
     isActive: true,
@@ -115,10 +133,10 @@ const planSeeds: PlanSeed[] = [
     priceVnd: '2000',
     durationDays: 30,
     features: {
-      apply: 50,
       job_post: 10,
       ai_cv_parsed: 15,
       ai_cv_analysis: 30,
+      ai_cv_match: 20,
       job_generation: 10,
     },
     isActive: true,
@@ -131,10 +149,10 @@ const planSeeds: PlanSeed[] = [
     priceVnd: '3000',
     durationDays: 30,
     features: {
-      apply: 100,
       job_post: 30,
       ai_cv_parsed: 30,
       ai_cv_analysis: 60,
+      ai_cv_match: 40,
       job_generation: 30,
     },
     isActive: true,
@@ -148,10 +166,10 @@ const planSeeds: PlanSeed[] = [
     priceVnd: '4000',
     durationDays: 365,
     features: {
-      apply: 60,
       job_post: 12,
       ai_cv_parsed: 18,
       ai_cv_analysis: 36,
+      ai_cv_match: 24,
       job_generation: 12,
     },
     isActive: true,
@@ -164,10 +182,10 @@ const planSeeds: PlanSeed[] = [
     priceVnd: '5000',
     durationDays: 365,
     features: {
-      apply: 120,
       job_post: 36,
       ai_cv_parsed: 36,
       ai_cv_analysis: 72,
+      ai_cv_match: 48,
       job_generation: 36,
     },
     isActive: true,

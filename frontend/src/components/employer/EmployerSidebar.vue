@@ -37,7 +37,9 @@ import {
   Calendar,
   Settings,
   ClipboardList,
+  Bell,
 } from 'lucide-vue-next';
+import { useNotificationStore } from '@stores/notification';
 
 interface MenuItem {
   label: string;
@@ -104,8 +106,19 @@ const toggleCollapsed = (): void => {
  * Footer: avatar + logout
  * ==========================================================================*/
 const auth = useAuthStore();
+const notificationStore = useNotificationStore();
 const { user } = storeToRefs(auth);
 const router = useRouter();
+
+watch(
+  () => auth.isAuthenticated,
+  (isAuth) => {
+    if (isAuth && notificationStore.totalUnread === null) {
+      void notificationStore.fetchUnreadCount();
+    }
+  },
+  { immediate: true },
+);
 
 const displayName = computed<string>(() => {
   const u = user.value;
@@ -159,6 +172,12 @@ const groups: MenuGroup[] = [
         icon: Home,
         to: '/employer',
         exact: true,
+      },
+      {
+        label: 'Thông báo',
+        icon: Bell,
+        to: '/employer/notifications',
+        activeOn: ['/employer/notifications'],
       },
     ],
   },
@@ -289,7 +308,7 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
     Transition: translate-x + width (300ms) cho slide mượt.
   -->
   <aside
-    class="bg-white border-r border-gray-200 flex flex-col transition-[transform,width] duration-300 ease-out"
+    class="bg-white border-r border-gray-200 flex flex-col transition-[transform,width] duration-300 ease-out font-poppins"
     :class="[
       // Positioning
       'absolute inset-y-0 left-0 z-40 md:sticky md:top-0 md:z-auto',
@@ -376,8 +395,20 @@ const isActive = (item: MenuItem): boolean => activeItem.value === item;
               ]"
               :title="collapsed ? item.label : undefined"
             >
-              <component :is="item.icon" class="w-4 h-4 shrink-0" />
-              <span v-if="!collapsed">{{ item.label }}</span>
+              <div class="relative flex items-center justify-center shrink-0">
+                <component :is="item.icon" class="w-4 h-4 shrink-0" />
+                <span
+                  v-if="collapsed && item.to === '/employer/notifications' && notificationStore.unreadCount > 0"
+                  class="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-red-500"
+                />
+              </div>
+              <span v-if="!collapsed" class="flex-1">{{ item.label }}</span>
+              <span
+                v-if="!collapsed && item.to === '/employer/notifications' && notificationStore.unreadCount > 0"
+                class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-red-100 text-red-600 shrink-0"
+              >
+                {{ notificationStore.unreadCount > 99 ? '99+' : notificationStore.unreadCount }}
+              </span>
             </router-link>
           </li>
         </ul>

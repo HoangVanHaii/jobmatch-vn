@@ -11,6 +11,7 @@ import {
   jobListQuerySchema,
   jobCreateSchema,
   jobUpdateSchema,
+  jobAssignSchema,
   jobIdParamsSchema,
   jobSlugParamsSchema,
   jobGenerateSchema,
@@ -27,6 +28,9 @@ jobRouter.get('/search', optionalAuth, validate(jobSearchQuerySchema, 'query'), 
 // Employer xem job của company mình — yêu cầu auth, controller tự resolve
 // companyId từ session user (qua companyMemberService.findMembershipByUserId).
 jobRouter.get('/company', auth, employerOnly, validate(jobListQuerySchema, 'query'), jobController.listOfCompany);
+// Slim list id + title cho dropdown filter đơn ứng tuyển — KHÔNG có query,
+// khai báo TRƯỚC `/:id` để Express không match "names" làm id.
+jobRouter.get('/names', auth, employerOnly, jobController.listNames);
 jobRouter.get('/industries', optionalAuth, jobController.listIndustries);
 jobRouter.get('/cities', optionalAuth, jobController.listCities);
 jobRouter.get('/job-types', optionalAuth, jobController.listJobTypes);
@@ -78,6 +82,17 @@ jobRouter.patch(
   validate(jobIdParamsSchema, 'params'),
   validate(jobUpdateSchema),
   jobController.update,
+);
+
+// Owner gán/uỷ quyền tin tuyển dụng cho nhân viên trong cùng công ty
+jobRouter.patch(
+  '/:id/assign',
+  auth,
+  employerOnly,
+  jobWriteRateLimiter,
+  validate(jobIdParamsSchema, 'params'),
+  validate(jobAssignSchema),
+  jobController.assign,
 );
 
 jobRouter.delete(

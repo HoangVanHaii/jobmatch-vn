@@ -31,10 +31,9 @@ BEGIN
         GROUP BY user_id
         HAVING count(*) > 1
     ) d;
-
     IF dup_users > 0 THEN
         RAISE EXCEPTION
-            'uniq_one_active_sub_per_user: % user(s) co >1 subscription active. Chay SQL don ben duoi (bo comment) roi migration lai.',
+            'uniq_one_active_sub_per_user: % user(s) có >1 subscription active — cần dọn dữ liệu trước khi tạo index',
             dup_users
             USING HINT = 'Xem phần "SQL dọn dữ liệu" trong file migration này';
     END IF;

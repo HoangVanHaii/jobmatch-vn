@@ -19,6 +19,13 @@ const routes: RouteRecordRaw[] = [
   // nhưng không có route → user click → 404 → vi phạm legal compliance.
   { path: '/terms', name: 'terms', component: () => import('@views/pages/TermsView.vue') },
   { path: '/privacy', name: 'privacy', component: () => import('@views/pages/PrivacyView.vue') },
+  // Reference verification — trang PUBLIC cho referee (người tham chiếu, không
+  // có tài khoản). Token 64 hex trong URL là proof-of-access duy nhất.
+  // Link đến từ email n8n `reference_verify` (xem referenceVerify service).
+  { path: '/verify/reference/:token', name: 'reference-verify', component: () => import('@views/public/RefereeVerifyView.vue') },
+  // AI test — trang PUBLIC cho candidate làm bài qua link email (n8n
+  // `ai_test_assign`). Token = proof-of-access, không login.
+  { path: '/test/:token', name: 'take-test', component: () => import('@views/public/TakeTestView.vue') },
   { path: '/auth/callback/:provider', name: 'oauth-callback', component: () => import('@views/auth/OAuthCallbackView.vue'),
     // Validate ngay tại route guard — invalid provider (vd user gõ /auth/callback/resumes
     // do typo hay stale tab) → redirect thẳng về /login TRƯỚC khi component mount.
@@ -48,6 +55,12 @@ const routes: RouteRecordRaw[] = [
   // token trong query string (BE cấp, TTL 120s, scope 1 cvId).
   // KHÔNG có parent layout → page trống, chỉ render CV content, không header/nav.
   { path: '/print/cv/:cvId', name: 'cv-print', component: () => import('@views/print/CvPrintView.vue') },
+  // Test route cho Template 6
+  { path: '/test6', name: 'test6', component: () => import('@views/candidate/Test6View.vue') },
+  // Test route cho Template 7
+  { path: '/test7', name: 'test7', component: () => import('@views/candidate/Test7View.vue') },
+  // Mockup Job Detail (API-connected UI with optional :id param)
+  { path: '/mockup-job-detail/:id?', name: 'mockup-job-detail', component: () => import('@views/employer/JobDetailView.vue') },
 
   // Candidate — bao gồm cả /pricing để có sidebar
   {
@@ -88,8 +101,11 @@ const routes: RouteRecordRaw[] = [
     //   { path: 'applications', name: 'my-applications', component: () => import('@views/candidate/AppliedJobsView.vue') },
     //   { path: 'saved', name: 'saved-jobs', component: () => import('@views/candidate/SavedJobsView.vue') },
     //   { path: 'cv-score', name: 'cv-score', component: () => import('@views/candidate/CVScoringView.vue') },
+      { path: 'notifications', name: 'candidate-notifications', component: () => import('@views/NotificationsView.vue') },
       { path: 'settings', name: 'candidate-settings', component: () => import('@views/candidate/SettingsView.vue') },
       { path: 'test5', name: 'candidate-test5', component: () => import('@views/candidate/MockupResumeView.vue') },
+      { path: 'test6', name: 'candidate-test6', component: () => import('@views/candidate/Test6View.vue') },
+      { path: 'test7', name: 'candidate-test7', component: () => import('@views/candidate/Test7View.vue') },
 
     ],
   },
@@ -112,7 +128,7 @@ const routes: RouteRecordRaw[] = [
 
       // Tuyển dụng
       { path: 'jobs', name: 'employer-jobs', component: () => import('@views/employer/PostedJobsView.vue') },
-      { path: 'jobs/:id', name: 'employer-job-detail', component: () => import('@views/employer/JobDetailView.vue') },
+      { path: 'jobs/:id', name: 'employer-job-detail', alias: ['jobs/slug/:slug', 'jobs/by-slug/:slug'], component: () => import('@views/employer/JobDetailView.vue') },
       { path: 'applications', name: 'employer-applications', component: () => import('@views/employer/ApplicationsView.vue') },
       { path: 'interviews', name: 'employer-interviews', component: () => import('@views/employer/InterviewsView.vue') },
 
@@ -122,22 +138,20 @@ const routes: RouteRecordRaw[] = [
 
       // Hỗ trợ
       { path: 'chat/:id?', name: 'e-chat', component: ChatView },
+      //{ path: 'notifications', name: 'employer-notifications', component: () => import('@views/notifications/NotificationsView.vue') },
+      { path: 'notifications', name: 'employer-notifications', component: () => import('@views/NotificationsView.vue') },
       { path: 'settings', name: 'employer-settings', component: () => import('@views/employer/SettingsView.vue') },
 
       // Gói dịch vụ / billing
-      // Pricing dùng chung view với candidate (@views/PricingView.vue) — file
-      // detect role qua authStore và đổi theme/feature/redirect tương ứng.
-      { path: 'pricing', name: 'employer-pricing', component: () => import('@views/PricingView.vue') },
+      { path: 'pricing', name: 'employer-pricing', component: () => import('@views/employer/PricingView.vue') },
       { path: 'billing/history', name: 'employer-billing-history', component: () => import('@views/employer/BillingHistoryView.vue') },
       { path: 'billing/success', name: 'employer-billing-success', component: () => import('@views/BillingSuccessView.vue') },
       { path: 'billing/cancel', name: 'employer-billing-cancel', component: () => import('@views/BillingCancelView.vue') },
 
       // Mockup test route — xem nhanh UI mockup candidate list/detail, không gọi API.
-      { path: 'test', name: 'employer-test', component: () => import('@views/employer/ApplicationMockupView.vue') },
       // Mockup Upgrade Plan page (static, không gọi API).
-      { path: 'test2', name: 'employer-test-plan', component: () => import('@views/employer/PlanMockupView.vue') },
       // Mockup TechNova landing page (static, không gọi API).
-      { path: 'test3', name: 'employer-test-technova', component: () => import('@views/employer/TechNovaMockupView.vue') },
+      { path: 'test3', name: 'employer-test-technova', component: () => import('@views/candidate/CompanyJobDetailView.vue') },
       // Mockup Facebook-style profile page (static, không gọi API).
     ],
   },
@@ -186,6 +200,19 @@ const routes: RouteRecordRaw[] = [
     ],
   },
 
+  // Notifications — route dùng chung, tự động redirect theo role
+  {
+    path: '/notifications',
+    name: 'notifications',
+    meta: { auth: true },
+    redirect: () => {
+      const auth = useAuthStore();
+      if (auth.user?.role === 'employer') return { name: 'employer-notifications' };
+      if (auth.user?.role === 'admin') return { name: 'admin-dashboard' };
+      return { name: 'candidate-notifications' };
+    },
+  },
+
   // Errors
   { path: '/403', name: 'forbidden', component: () => import('@views/errors/Forbidden.vue') },
   { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('@views/errors/PageNotFound.vue') },
@@ -194,6 +221,12 @@ const routes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory(),
   routes,
+  scrollBehavior(_to, _from, savedPosition) {
+    if (savedPosition) {
+      return savedPosition;
+    }
+    return { top: 0 };
+  },
 });
 
 // Guards

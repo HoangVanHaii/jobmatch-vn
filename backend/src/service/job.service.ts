@@ -1,8 +1,11 @@
 import crypto from 'crypto';
 import { db } from '../config/database';
-import { jobs, companies, jobSkills, jobAiScans, jobAiFlags } from '../db/schema';
-import { eq, desc, asc, and, sql, inArray, type SQL } from 'drizzle-orm';
+import { jobs, companies, jobSkills, jobAiScans, jobAiFlags, companyMembers, users, userProfiles } from '../db/schema';
+import { eq, desc, asc, and, or, ilike, sql, inArray, gt, lt, type SQL } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
+import { logger } from '../config/logger';
+import { notificationService } from './notification.service';
+import { notificationGateway } from '../socket/notificationGateway';
 import { Job, JobListItem, ExportApplicationsJobData, JobStatus, JobDetailPayload } from '@/interface/job';
 import {
   JobListQuery,
@@ -97,8 +100,97 @@ const generateUniqueSlug = async (title: string): Promise<string> => {
   throw new AppError(500, 'SLUG_GENERATION_FAILED', 'Không sinh được slug unique');
 };
 
+/**
+ * Lấy Job liền trước (mới hơn) và liền sau (cũ hơn) của cùng 1 company
+ * dựa trên createdAt để phục vụ nút Next/Previous Job.
+ * Sử dụng SQL subquery trực tiếp để tránh mất độ chính xác microsecond khi map qua JS Date
+ * và loại bỏ hoàn toàn khả năng trùng với job hiện tại.
+ */
+const getAdjacentJobs = async (
+  companyId: string,
+  currentJobId: string,
+): Promise<{
+  prevJob: { id: string; title: string; slug: string | null } | null;
+  nextJob: { id: string; title: string; slug: string | null } | null;
+}> => {
+  const [prevRes, nextRes] = await Promise.all([
+    // Prev job: mới hơn trong danh sách (createdAt lớn hơn hoặc id lớn hơn nếu trùng createdAt)
+    db.execute<{ id: string; title: string; slug: string | null }>(sql`
+      SELECT id, title, slug FROM jobs
+      WHERE company_id = ${companyId}::uuid
+        AND id != ${currentJobId}::uuid
+        AND (
+          created_at > (SELECT created_at FROM jobs WHERE id = ${currentJobId}::uuid)
+          OR (
+            created_at = (SELECT created_at FROM jobs WHERE id = ${currentJobId}::uuid)
+            AND id > ${currentJobId}::uuid
+          )
+        )
+      ORDER BY created_at ASC, id ASC
+      LIMIT 1
+    `),
+    // Next job: cũ hơn trong danh sách (createdAt nhỏ hơn hoặc id nhỏ hơn nếu trùng createdAt)
+    db.execute<{ id: string; title: string; slug: string | null }>(sql`
+      SELECT id, title, slug FROM jobs
+      WHERE company_id = ${companyId}::uuid
+        AND id != ${currentJobId}::uuid
+        AND (
+          created_at < (SELECT created_at FROM jobs WHERE id = ${currentJobId}::uuid)
+          OR (
+            created_at = (SELECT created_at FROM jobs WHERE id = ${currentJobId}::uuid)
+            AND id < ${currentJobId}::uuid
+          )
+        )
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+    `),
+  ]);
+
+  return {
+    prevJob: prevRes.rows[0] ?? null,
+    nextJob: nextRes.rows[0] ?? null,
+  };
+};
+
 export const jobService = {
-  list: async (filters: JobListQuery, companyId?: string): Promise<{ data: JobListItem[]; total: number }> => {
+  /**
+   * Slim list id + title của job thuộc 1 company — cho dropdown filter
+   * trang Applications (employer). Không phân trang: 1 company có ít job,
+   * trả hết 1 lần để FE populate dropdown. Chỉ select 2 cột để nhẹ.
+   *
+   * `keyword` optional — filter title ILIKE %keyword% (case-insensitive,
+   * FE debounce 300ms khi user gõ). Trim + rỗng → bỏ filter.
+   */
+  listJobNames: async (
+    companyId: string,
+    keyword?: string,
+    userContext?: { userId: string; role: 'owner' | 'member' },
+  ): Promise<Array<{ id: string; title: string }>> => {
+    const kw = keyword?.trim();
+    const conditions = [eq(jobs.companyId, companyId)];
+    if (kw) conditions.push(ilike(jobs.title, `%${kw}%`));
+
+    if (userContext && userContext.role === 'member') {
+      conditions.push(
+        or(
+          eq(jobs.postedBy, userContext.userId),
+          eq(jobs.assignedTo, userContext.userId),
+        )!,
+      );
+    }
+
+    return db
+      .select({ id: jobs.id, title: jobs.title })
+      .from(jobs)
+      .where(and(...conditions))
+      .orderBy(desc(jobs.createdAt));
+  },
+
+  list: async (
+    filters: JobListQuery,
+    companyId?: string,
+    userContext?: { userId: string; role: 'owner' | 'member' },
+  ): Promise<{ data: JobListItem[]; total: number }> => {
     const conditions = [];
     // Logic filter status tuỳ ngữ cảnh:
     //  - Public `/jobs` (candidate, no companyId) mặc định chỉ trả status='live'
@@ -109,6 +201,18 @@ export const jobService = {
     //    caller truyền `filters.status` thì AND thêm (xem block dưới).
     if (companyId) {
       conditions.push(eq(jobs.companyId, companyId));
+
+      // Phân quyền nội bộ công ty:
+      // - Member thường: Chỉ thấy tin do mình tạo (postedBy) HOẶC được gán (assignedTo)
+      // - Owner: Thấy toàn bộ tin của công ty
+      if (userContext && userContext.role === 'member') {
+        conditions.push(
+          or(
+            eq(jobs.postedBy, userContext.userId),
+            eq(jobs.assignedTo, userContext.userId),
+          )!,
+        );
+      }
     } else if (filters.status && filters.status.length > 0) {
       conditions.push(inArray(jobs.status, filters.status));
     } else {
@@ -123,8 +227,12 @@ export const jobService = {
       }
       // Input rỗng sau sanitize → match all (giữ nguyên filter khác).
     }
-    if (filters.jobLevel) conditions.push(eq(jobs.jobLevel, filters.jobLevel));
-    if (filters.jobType) conditions.push(eq(jobs.jobType, filters.jobType));
+    if (filters.jobLevel && filters.jobLevel.length > 0) {
+      conditions.push(inArray(jobs.jobLevel, filters.jobLevel));
+    }
+    if (filters.jobType && filters.jobType.length > 0) {
+      conditions.push(inArray(jobs.jobType, filters.jobType));
+    }
 
     // Nếu employer truyền cả `companyId` lẫn `filters.status` (filter thêm trong
     // trang "Job đã đăng") → AND thêm điều kiện status. Nhánh `if (companyId)`
@@ -155,8 +263,8 @@ export const jobService = {
     } else if (filters.salaryMax != null) {
       conditions.push(sql`${jobs.salaryMin} <= ${String(filters.salaryMax)}`);
     }
-    if (filters.remoteOk != null) {
-      conditions.push(eq(jobs.remoteOk, filters.remoteOk));
+    if (filters.workType) {
+      conditions.push(eq(jobs.workType, filters.workType));
     }
     if (filters.industry) {
       conditions.push(eq(jobs.industry, filters.industry));
@@ -168,6 +276,8 @@ export const jobService = {
         title: jobs.title,
         slug: jobs.slug,
         companyId: jobs.companyId,
+        postedBy: jobs.postedBy,
+        assignedTo: jobs.assignedTo,
         // LEFT JOIN companies — lấy tên + logo để FE render card không cần
         // gọi thêm API. NULL nếu company không tồn tại (job vẫn được trả).
         companyName: companies.name,
@@ -181,7 +291,10 @@ export const jobService = {
         salaryCurrency: jobs.salaryCurrency,
         salaryVisible: jobs.salaryVisible,
         location: jobs.location,
-        remoteOk: jobs.remoteOk,
+        workType: jobs.workType,
+        experienceYearsMin: jobs.experienceYearsMin,
+        experienceYearsMax: jobs.experienceYearsMax,
+        requiredSkills: jobs.requiredSkills,
         deadline: jobs.deadline,
         status: jobs.status,
         hiringStatus: jobs.hiringStatus,
@@ -333,31 +446,122 @@ export const jobService = {
       .returning();
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Job not found');
 
-    const { data: feedbacks, stats } = await jobFeedbackService.listForJob(id);
+    const [{ data: feedbacks, stats }, { prevJob, nextJob }, [company]] = await Promise.all([
+      jobFeedbackService.listForJob(id),
+      getAdjacentJobs(row.companyId, row.id),
+      db
+        .select({
+          id: companies.id,
+          name: companies.name,
+          logoUrl: companies.logoUrl,
+          slug: companies.slug,
+        })
+        .from(companies)
+        .where(eq(companies.id, row.companyId))
+        .limit(1),
+    ]);
 
-    return { ...row, feedbacks, feedbackStats: stats };
+    // Populate thông tin người phụ trách (assignedTo hoặc fallback postedBy)
+    const assigneeUserId = row.assignedTo || row.postedBy;
+    let assignedToUser: { id: string; fullName: string | null; email: string; avatarUrl: string | null } | null = null;
+    if (assigneeUserId) {
+      const [u] = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: userProfiles.fullName,
+          avatarUrl: userProfiles.avatarUrl,
+        })
+        .from(users)
+        .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
+        .where(eq(users.id, assigneeUserId))
+        .limit(1);
+      if (u) assignedToUser = u;
+    }
+
+    return {
+      ...row,
+      companyName: company?.name ?? null,
+      companyLogoUrl: company?.logoUrl ?? null,
+      companySlug: company?.slug ?? null,
+      company: company ?? null,
+      ratingAvg: stats.average,
+      ratingCount: stats.count,
+      assignedToUser,
+      feedbacks,
+      feedbackStats: stats,
+      prevJob,
+      nextJob,
+    };
   },
 
   /**
    * Lấy job theo slug (URL SEO-friendly). Mirror `getById`:
    *   - Tăng viewsCount +1 (side-effect như getById).
    *   - Nhúng feedbacks + feedbackStats vào response.
+   *   - Nhúng company info (companyName, companyLogoUrl, companySlug).
+   *   - Hỗ trợ fallback tìm theo UUID nếu tham số là id.
    *   - 404 nếu slug không tồn tại.
-   *
-   * Slug được generate unique lúc create (xem migration 0032), nên query theo
-   * slug chỉ trả tối đa 1 row.
    */
   getBySlug: async (slug: string): Promise<JobDetailPayload> => {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slug);
+    const condition = isUuid
+      ? or(eq(jobs.slug, slug), eq(jobs.id, slug))
+      : eq(jobs.slug, slug);
+
     const [row] = await db
       .update(jobs)
       .set({ viewsCount: sql`${jobs.viewsCount} + 1` })
-      .where(eq(jobs.slug, slug))
+      .where(condition)
       .returning();
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Job not found');
 
-    const { data: feedbacks, stats } = await jobFeedbackService.listForJob(row.id);
+    const [{ data: feedbacks, stats }, { prevJob, nextJob }, [company]] = await Promise.all([
+      jobFeedbackService.listForJob(row.id),
+      getAdjacentJobs(row.companyId, row.id),
+      db
+        .select({
+          id: companies.id,
+          name: companies.name,
+          logoUrl: companies.logoUrl,
+          slug: companies.slug,
+        })
+        .from(companies)
+        .where(eq(companies.id, row.companyId))
+        .limit(1),
+    ]);
 
-    return { ...row, feedbacks, feedbackStats: stats };
+    const assigneeUserId = row.assignedTo || row.postedBy;
+    let assignedToUser: { id: string; fullName: string | null; email: string; avatarUrl: string | null } | null = null;
+    if (assigneeUserId) {
+      const [u] = await db
+        .select({
+          id: users.id,
+          email: users.email,
+          fullName: userProfiles.fullName,
+          avatarUrl: userProfiles.avatarUrl,
+        })
+        .from(users)
+        .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
+        .where(eq(users.id, assigneeUserId))
+        .limit(1);
+      if (u) assignedToUser = u;
+    }
+
+    return {
+      ...row,
+      companyName: company?.name ?? null,
+      companyLogoUrl: company?.logoUrl ?? null,
+      companySlug: company?.slug ?? null,
+      company: company ?? null,
+      ratingAvg: stats.average,
+      ratingCount: stats.count,
+      assignedToUser,
+      feedbacks,
+      feedbackStats: stats,
+      prevJob,
+      nextJob,
+    };
   },
 
   /**
@@ -406,7 +610,10 @@ export const jobService = {
           salaryCurrency: jobs.salaryCurrency,
           salaryVisible: jobs.salaryVisible,
           location: jobs.location,
-          remoteOk: jobs.remoteOk,
+          workType: jobs.workType,
+          experienceYearsMin: jobs.experienceYearsMin,
+          experienceYearsMax: jobs.experienceYearsMax,
+          requiredSkills: jobs.requiredSkills,
           deadline: jobs.deadline,
           status: jobs.status,
           viewsCount: jobs.viewsCount,
@@ -455,8 +662,32 @@ export const jobService = {
     // if (!['draft', 'ai_flagged', ''].includes(job.status)) {
     //   throw new AppError(400, 'INVALID_STATUS', `Không thể submit từ trạng thái ${job.status}`);
     // }
+
+    // Reserve quota TRƯỚC khi đổi status/enqueue — hết lượt → 402 QUOTA_EXCEEDED
+    // ngay, job không vào queue. (Trước đây reserve trong worker.)
+    await usageLogService.reserveQuota(userId, 'job_post');
+
     await db.update(jobs).set({ status: 'ai_scanning' }).where(eq(jobs.id, jobId));
-    await jobModerationQueue.add('job-scan', { jobId });
+
+    // Enqueue fail (Redis down) → revert status + hoàn lượt + 503.
+    try {
+      await jobModerationQueue.add('job-scan', {
+        jobId,
+        postedBy: userId,
+        chargeQuota: true,
+      });
+    } catch (e) {
+      await db
+        .update(jobs)
+        .set({ status: job.status })
+        .where(eq(jobs.id, jobId));
+      await usageLogService.decrementCount(userId, 'job_post');
+      throw new AppError(
+        503,
+        'QUEUE_UNAVAILABLE',
+        'Hệ thống bận, vui lòng thử lại.',
+      );
+    }
     // Embed song song với moderation — khi status='live' đã có embedding sẵn
   },
 
@@ -497,12 +728,20 @@ export const jobService = {
   /**
    * Admin force re-scan (không cần check status hiện tại).
    * Set status='ai_scanning' trước khi enqueue.
+   *
+   * BYPASS quota — thao tác vận hành admin, KHÔNG reserve `job_post` của chủ
+   * job (tránh 402 thay người khác / hoàn oan lượt chưa tiêu). Worker nhận
+   * `chargeQuota: false` để biết không được decrement khi fail.
    */
   forceScan: async (jobId: string): Promise<void> => {
     const job = await db.query.jobs.findFirst({ where: eq(jobs.id, jobId) });
     if (!job) throw new AppError(404, 'NOT_FOUND', 'Job not found');
     await db.update(jobs).set({ status: 'ai_scanning' }).where(eq(jobs.id, jobId));
-    await jobModerationQueue.add('job-scan', { jobId });
+    await jobModerationQueue.add('job-scan', {
+      jobId,
+      postedBy: job.postedBy,
+      chargeQuota: false,
+    });
   },
 
     /**
@@ -564,35 +803,228 @@ generateDraft: async (
 },
 
   create: async (userId: string, data: JobCreateBody) => {
-      const company = await db.query.companies.findFirst({
-        where: eq(companies.id, data.companyId),
-      });
+    const company = await db.query.companies.findFirst({
+      where: eq(companies.id, data.companyId),
+    });
     if (!company) throw new AppError(404, 'COMPANY_NOT_FOUND', 'Company not found');
+
+    // Xác thực membership của người tạo
+    const [membership] = await db
+      .select({ role: companyMembers.role, status: companyMembers.status })
+      .from(companyMembers)
+      .where(
+        and(
+          eq(companyMembers.companyId, data.companyId),
+          eq(companyMembers.userId, userId),
+          eq(companyMembers.status, 'active'),
+        ),
+      )
+      .limit(1);
+
+    if (!membership) {
+      throw new AppError(403, 'FORBIDDEN', 'Bạn không phải thành viên active của công ty này');
+    }
+
+    // Mặc định khi member tạo tin: assignedTo = userId
+    let assignedTo = userId;
+
+    // Nếu Owner tạo tin và có chỉ định assignedTo:
+    if (membership.role === 'owner' && data.assignedTo) {
+      const [targetMember] = await db
+        .select({ id: companyMembers.id })
+        .from(companyMembers)
+        .where(
+          and(
+            eq(companyMembers.companyId, data.companyId),
+            eq(companyMembers.userId, data.assignedTo),
+            eq(companyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+
+      if (!targetMember) {
+        throw new AppError(
+          400,
+          'INVALID_ASSIGNEE',
+          'Người được gán phải là thành viên đang hoạt động (active) của công ty',
+        );
+      }
+      assignedTo = data.assignedTo;
+    }
 
     const [row] = await db
       .insert(jobs)
       .values({
         ...data,
+        deadline: data.deadline ? new Date(data.deadline) : null,
+        status: 'draft', // Luôn ép status là 'draft' khi tạo mới, bắt buộc qua /submit để AI kiểm duyệt
+        publishedAt: null, // Chỉ được set publishedAt khi hệ thống AI duyệt thành 'live'
         slug: await generateUniqueSlug(data.title),
         postedBy: userId,
-        publishedAt: data.status === 'live' ? new Date() : null,
+        assignedTo,
         salaryMin: data.salaryMin != null ? String(data.salaryMin) : undefined,
         salaryMax: data.salaryMax != null ? String(data.salaryMax) : undefined,
         requiredSkills: data.requiredSkills ?? [],
         niceToHaveSkills: data.niceToHaveSkills ?? [],
       } as any)
       .returning();
+
+    // Nếu gán cho nhân viên khác, gửi realtime notification
+    if (assignedTo !== userId) {
+      try {
+        await notificationService.create({
+          userId: assignedTo,
+          type: 'company',
+          title: `Bạn được gán phụ trách tin tuyển dụng "${row.title}"`,
+          payload: {
+            jobId: row.id,
+            jobTitle: row.title,
+            assignedBy: userId,
+            message: `Chủ doanh nghiệp đã gán bạn phụ trách tin tuyển dụng "${row.title}".`,
+          },
+        });
+
+        notificationGateway.emitToUser(assignedTo, 'job:assigned', {
+          jobId: row.id,
+          jobTitle: row.title,
+          assignedBy: userId,
+          assignedAt: new Date().toISOString(),
+        });
+      } catch (err) {
+        logger.warn({ err, jobId: row.id, assignedTo }, 'create: gửi thông báo gán job thất bại');
+      }
+    }
+
     return row;
+  },
+
+  /**
+   * Owner gán tin tuyển dụng cho nhân viên khác trong cùng công ty
+   * PATCH /jobs/:id/assign
+   */
+  assignJob: async (ownerUserId: string, id: string, newAssignedToUserId: string) => {
+    const [job] = await db
+      .select({
+        id: jobs.id,
+        title: jobs.title,
+        companyId: jobs.companyId,
+        postedBy: jobs.postedBy,
+        assignedTo: jobs.assignedTo,
+      })
+      .from(jobs)
+      .where(eq(jobs.id, id))
+      .limit(1);
+
+    if (!job) {
+      throw new AppError(404, 'JOB_NOT_FOUND', 'Tin tuyển dụng không tồn tại');
+    }
+
+    // 1. Kiểm tra quyền: Người gọi phải là Owner active của công ty sở hữu job
+    const [requesterMember] = await db
+      .select({ role: companyMembers.role, status: companyMembers.status })
+      .from(companyMembers)
+      .where(
+        and(
+          eq(companyMembers.companyId, job.companyId),
+          eq(companyMembers.userId, ownerUserId),
+        ),
+      )
+      .limit(1);
+
+    if (!requesterMember || requesterMember.role !== 'owner' || requesterMember.status !== 'active') {
+      throw new AppError(
+        403,
+        'FORBIDDEN_NOT_OWNER',
+        'Chỉ chủ doanh nghiệp (Owner) của công ty mới có quyền gán tin tuyển dụng.',
+      );
+    }
+
+    // 2. Kiểm tra người nhận việc: Phải là thành viên active trong cùng công ty
+    const [targetMember] = await db
+      .select({ id: companyMembers.id, userId: companyMembers.userId, status: companyMembers.status })
+      .from(companyMembers)
+      .where(
+        and(
+          eq(companyMembers.companyId, job.companyId),
+          eq(companyMembers.userId, newAssignedToUserId),
+          eq(companyMembers.status, 'active'),
+        ),
+      )
+      .limit(1);
+
+    if (!targetMember) {
+      throw new AppError(
+        400,
+        'INVALID_ASSIGNEE',
+        'Người nhận việc phải là thành viên đang hoạt động (active) trong cùng công ty.',
+      );
+    }
+
+    // 3. Cập nhật assigned_to
+    const [updatedJob] = await db
+      .update(jobs)
+      .set({
+        assignedTo: newAssignedToUserId,
+        updatedAt: new Date(),
+      })
+      .where(eq(jobs.id, id))
+      .returning();
+
+    // 4. Gửi thông báo Notification và Realtime Socket tới nhân viên được gán
+    try {
+      await notificationService.create({
+        userId: newAssignedToUserId,
+        type: 'company',
+        title: `Bạn được gán phụ trách tin tuyển dụng "${job.title}"`,
+        payload: {
+          jobId: job.id,
+          jobTitle: job.title,
+          assignedBy: ownerUserId,
+          message: `Chủ doanh nghiệp đã gán bạn phụ trách tin tuyển dụng "${job.title}".`,
+        },
+      });
+
+      notificationGateway.emitToUser(newAssignedToUserId, 'job:assigned', {
+        jobId: job.id,
+        jobTitle: job.title,
+        assignedBy: ownerUserId,
+        assignedAt: new Date().toISOString(),
+      });
+    } catch (notifyErr) {
+      logger.warn({ err: notifyErr, jobId: id, newAssignedToUserId }, 'assignJob: emit socket/notif thất bại');
+    }
+
+    return updatedJob;
   },
 
   update: async (userId: string, id: string, data: JobUpdateBody) => {
     const existing = await db.query.jobs.findFirst({ where: eq(jobs.id, id) });
     if (!existing) throw new AppError(404, 'NOT_FOUND', 'Job not found');
-    if (existing.postedBy !== userId) {
-      throw new AppError(403, 'FORBIDDEN', 'Bạn không sở hữu job này');
+
+    // Quyền sửa tin: Là người tạo (postedBy), hoặc người được gán (assignedTo), hoặc là Owner của công ty
+    const isDirectPerson = existing.postedBy === userId || existing.assignedTo === userId;
+    if (!isDirectPerson) {
+      const [membership] = await db
+        .select({ role: companyMembers.role })
+        .from(companyMembers)
+        .where(
+          and(
+            eq(companyMembers.companyId, existing.companyId),
+            eq(companyMembers.userId, userId),
+            eq(companyMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+
+      if (!membership || membership.role !== 'owner') {
+        throw new AppError(403, 'FORBIDDEN', 'Bạn không có quyền chỉnh sửa tin tuyển dụng này');
+      }
     }
 
     const patch: Record<string, unknown> = { ...data, updatedAt: new Date() };
+    if (data.deadline !== undefined) {
+      patch.deadline = data.deadline ? new Date(data.deadline) : null;
+    }
     // Chuyển draft/pending/expired/closed -> live lần đầu → set publishedAt
     if (data.status === 'live' && existing.status !== 'live') {
       patch.publishedAt = new Date();
@@ -801,11 +1233,11 @@ generateDraft: async (
     if (filters.status && filters.status.length > 0) {
       conditions.push(inArray(jobs.status, filters.status));
     }
-    if (filters.jobLevel) {
-      conditions.push(eq(jobs.jobLevel, filters.jobLevel));
+    if (filters.jobLevel && filters.jobLevel.length > 0) {
+      conditions.push(inArray(jobs.jobLevel, filters.jobLevel));
     }
-    if (filters.jobType) {
-      conditions.push(eq(jobs.jobType, filters.jobType));
+    if (filters.jobType && filters.jobType.length > 0) {
+      conditions.push(inArray(jobs.jobType, filters.jobType));
     }
     if (filters.search) {
       // Dùng buildPrefixTsquery thay vì `plainto_tsquery` — hỗ trợ prefix match
@@ -822,8 +1254,8 @@ generateDraft: async (
     if (filters.locationCity) {
       conditions.push(sql`${jobs.location}->>'city' = ${filters.locationCity}`);
     }
-    if (filters.remoteOk !== undefined) {
-      conditions.push(eq(jobs.remoteOk, filters.remoteOk));
+    if (filters.workType) {
+      conditions.push(eq(jobs.workType, filters.workType));
     }
     // Salary range filter (admin) — same overlap semantics as list() public.
     if (filters.salaryMin != null && filters.salaryMax != null) {
@@ -859,7 +1291,7 @@ generateDraft: async (
         salaryCurrency: jobs.salaryCurrency,
         salaryVisible: jobs.salaryVisible,
         location: jobs.location,
-        remoteOk: jobs.remoteOk,
+        workType: jobs.workType,
         deadline: jobs.deadline,
         status: jobs.status,
         viewsCount: jobs.viewsCount,

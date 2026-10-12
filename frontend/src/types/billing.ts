@@ -14,17 +14,17 @@ import type { Plan } from './plan';
  * Quota key — đồng bộ 1-1 với `plans.features` JSONB trong backend + CountableQuotaKey.
  * Phải khớp với key BE trả về từ GET /plans/me/usage.
  *
- *  - `apply`           ← applications (candidate đã apply bao nhiêu job)
  *  - `job_post`        ← jobs.posted_by (đã đăng bao nhiêu job)
  *  - `ai_cv_parsed`    ← usage_logs (cvParse worker)
  *  - `ai_cv_analysis`  ← usage_logs (cvAnalysis worker)
+ *  - `ai_cv_match`     ← usage_logs (cvMatch worker — reserve tại service khi apply)
  *  - `job_generation`  ← usage_logs (generateDraft)
  */
 export type CountableQuotaKey =
-    | 'apply'
     | 'job_post'
     | 'ai_cv_parsed'
     | 'ai_cv_analysis'
+    | 'ai_cv_match'
     | 'job_generation';
 
 export interface QuotaUsageItem {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { Menu } from 'lucide-vue-next';
-import EmployerSidebar from '@components/employer/EmployerSidebar.vue';
+import { ref } from "vue";
+import { Menu } from "lucide-vue-next";
+import EmployerSidebar from "@components/employer/EmployerSidebar.vue";
 
 const mobileSidebarOpen = ref(false);
 
@@ -14,7 +14,7 @@ const closeMobileSidebar = (): void => {
 </script>
 
 <template>
-  <div class="flex min-h-screen bg-gray-50">
+  <div class="flex min-h-screen bg-gray-50 font-poppins">
     <!--
       Backdrop tối phía sau sidebar (mobile only). Click để đóng sidebar.
       Transition fade đồng bộ với slide-in của sidebar.
@@ -28,7 +28,10 @@ const closeMobileSidebar = (): void => {
       />
     </Transition>
 
-    <EmployerSidebar :mobile-open="mobileSidebarOpen" @close-mobile="closeMobileSidebar" />
+    <EmployerSidebar
+      :mobile-open="mobileSidebarOpen"
+      @close-mobile="closeMobileSidebar"
+    />
 
     <!--
       Right column: mobile top bar (hamburger + brand) + main content.
