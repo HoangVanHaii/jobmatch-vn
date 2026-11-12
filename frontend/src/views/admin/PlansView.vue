@@ -419,7 +419,7 @@ async function confirmDeactivate() {
   deactivating.value = true;
   try {
     await planApi.update(deactivateTarget.value.id, { isActive: false });
-    toast.success(`Đã tắt gói "${deactivateTarget.value.name}"`);
+    toast.success(`Đã ẩn gói "${deactivateTarget.value.name}"`);
     deactivateTarget.value = null;
     await fetchPlans();
   } catch (e: any) {
@@ -432,10 +432,10 @@ async function confirmDeactivate() {
 async function reactivate(plan: Plan) {
   try {
     await planApi.update(plan.id, { isActive: true });
-    toast.success(`Đã bật lại gói "${plan.name}"`);
+    toast.success(`Đã mở lại gói "${plan.name}"`);
     await fetchPlans();
   } catch (e: any) {
-    toast.error('Bật gói thất bại: ' + e.message);
+    toast.error('Mở gói thất bại: ' + e.message);
   }
 }
 </script>
@@ -662,35 +662,37 @@ async function reactivate(plan: Plan) {
                 </div>
 
                 <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <h2 class="min-w-0 truncate text-[16px] font-semibold leading-[1.2] text-[#17243a]">
-                      {{ plan.name }}
-                    </h2>
+                  <h2
+                    class="truncate text-[16px] font-bold leading-tight text-[#17243a]"
+                    :title="plan.name"
+                  >
+                    {{ plan.name }}
+                  </h2>
+                  <div class="mt-1 flex items-center gap-1.5">
                     <span
-                      class="shrink-0 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#2563EB]"
+                      class="inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-[#536a8d]"
                     >
                       {{ plan.code }}
                     </span>
                   </div>
                 </div>
 
-                <!-- Chip trạng thái = nút tắt/bật gói: mắt mở = đang bán,
-                     mắt gạch = đã ẩn; giữ đúng tông màu badge cũ -->
+                <!-- Chip trạng thái = nút tắt/bật gói: Đang mở (xanh lá) vs Đã ẩn (xám) -->
                 <button
                   type="button"
-                  class="inline-flex shrink-0 items-center gap-1.5 rounded-full border-[1.5px] px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide transition-colors duration-150"
+                  class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all duration-150"
                   :class="
                     isActivePlan(plan)
-                      ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] hover:bg-[#e0f2fe]'
-                      : 'border-gray-200 bg-gray-100 text-gray-500 hover:bg-gray-200'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-300'
+                      : 'border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200 hover:border-slate-300'
                   "
-                  :title="isActivePlan(plan) ? 'Đang hiển thị — bấm để ẩn gói' : 'Đã ẩn — bấm để hiện lại gói'"
-                  :aria-label="isActivePlan(plan) ? 'Ẩn gói này' : 'Hiện lại gói này'"
+                  :title="isActivePlan(plan) ? 'Gói đang mở — bấm để ẩn gói' : 'Gói đã ẩn — bấm để mở lại gói'"
+                  :aria-label="isActivePlan(plan) ? 'Ẩn gói này' : 'Mở lại gói này'"
                   @click="isActivePlan(plan) ? askDeactivate(plan) : reactivate(plan)"
                 >
-                  <Eye v-if="isActivePlan(plan)" class="h-3.5 w-3.5" />
-                  <EyeOff v-else class="h-3.5 w-3.5" />
-                  {{ isActivePlan(plan) ? 'Active' : 'Inactive' }}
+                  <Eye v-if="isActivePlan(plan)" class="h-3.5 w-3.5 text-emerald-600" />
+                  <EyeOff v-else class="h-3.5 w-3.5 text-slate-400" />
+                  {{ isActivePlan(plan) ? 'Đang mở' : 'Đã ẩn' }}
                 </button>
               </div>
 

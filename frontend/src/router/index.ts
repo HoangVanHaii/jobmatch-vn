@@ -159,6 +159,7 @@ const routes: RouteRecordRaw[] = [
       // Default → Dashboard (entry point của admin)
       { path: '', redirect: { name: 'admin-dashboard' } },
       { path: 'dashboard', name: 'admin-dashboard', component: () => import('@views/admin/DashboardView.vue') },
+      { path: 'dashboard2', name: 'admin-dashboard2', component: () => import('@views/admin/DashboardV2View.vue') },
 
       // Người dùng — 1 route duy nhất sau khi merge CandidatesView/EmployersView
       // vào UsersListView. Trang này list mọi role, có filter bên trong.

@@ -140,3 +140,87 @@ export const isWithinDays = (iso: string | Date | null | undefined, days: number
   const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
   return d.getTime() >= cutoff;
 };
+
+/** Format ngày ngắn chuẩn DD/MM/YYYY (ví dụ: "14/10/2026") */
+export const formatDateShort = (iso: string | Date | null | undefined): string => {
+  if (!iso) return '—';
+  const d = iso instanceof Date ? iso : new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
+/** Format số tiền đầy đủ kèm ký hiệu ₫ (ví dụ: "100.000₫") */
+export const formatFullVnd = (n: number | string | undefined | null): string =>
+  `${Number(n || 0).toLocaleString('vi-VN')}₫`;
+
+/** Format doanh thu rút gọn thông minh: 0₫, 500.000₫, 10tr, 1,5 tỷ */
+export const formatRevenue = (vnd: string | number | undefined): string => {
+  if (vnd === undefined) return '—';
+  const n = Number(vnd);
+  if (n === 0) return '0₫';
+  if (n >= 1_000_000_000) {
+    const ty = n / 1_000_000_000;
+    const text =
+      ty >= 10
+        ? Math.round(ty).toLocaleString('vi-VN')
+        : ty.toFixed(1).replace('.', ',').replace(',0', '');
+    return `${text} tỷ`;
+  }
+  if (n < 1_000_000) return `${n.toLocaleString('vi-VN')}₫`;
+  if (n < 10_000_000) {
+    const text = (n / 1_000_000).toFixed(1).replace('.', ',').replace(',0', '');
+    return `${text}tr`;
+  }
+  return `${Math.round(n / 1_000_000).toLocaleString('vi-VN')}tr`;
+};
+
+/** Hiển thị 'Miễn phí' nếu giá 0 hoặc chuỗi VND */
+export const priceOrFree = (vnd: string | number): string =>
+  Number(vnd) === 0 ? 'Miễn phí' : formatFullVnd(Number(vnd));
+
+/** Chuyển số ngày thành chuỗi chu kỳ tiếng Việt */
+export const cycleText = (days: number): string =>
+  days === 30 ? 'Tháng (30 ngày)' : days === 365 ? 'Năm (365 ngày)' : `${days} ngày`;
+
+/** Chuẩn hoá tên gói kèm chu kỳ hiển thị (Tháng / Năm) */
+export const formatPlanLabel = (name: string, code: string, durationDays: number): string => {
+  const baseName = name.replace(/\s*plan\s*$/i, '').trim() || name;
+  const upper = code.toUpperCase();
+  if (upper.includes('YEAR') || durationDays >= 360) return `${baseName} (Năm)`;
+  if (durationDays === 30) return `${baseName} (Tháng)`;
+  return baseName;
+};
+
+/** Tính số ngày còn lại của gói đang chạy (trả về null nếu không active) */
+export function daysLeft(row: { status: string; expiresAt: string }): number | null {
+  if (row.status !== 'active') return null;
+  const ms = new Date(row.expiresAt).getTime() - Date.now();
+  if (ms <= 0) return null;
+  return Math.ceil(ms / 86_400_000);
+}
+
+const AVATAR_COLORS = ['#4f46e5', '#0ea5e9', '#f97316', '#10b981', '#ec4899'];
+/** Sinh màu ngẫu nhiên nhưng ổn định cho avatar theo seed (id/email) */
+export const avatarColor = (seed: string): string => {
+  const sum = [...seed].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+  return AVATAR_COLORS[sum % AVATAR_COLORS.length];
+};
+
+/** Tạo danh sách số trang có dấu ba chấm (…) cho phân trang */
+export function buildPageNumbers(total: number, cur: number): (number | 'ellipsis')[] {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const result: (number | 'ellipsis')[] = [1];
+  const start = Math.max(2, cur - 1);
+  const end = Math.min(total - 1, cur + 1);
+  if (start > 2) result.push('ellipsis');
+  for (let i = start; i <= end; i++) result.push(i);
+  if (end < total - 1) result.push('ellipsis');
+  result.push(total);
+  return result;
+}
+
