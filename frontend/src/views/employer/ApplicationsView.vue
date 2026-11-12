@@ -9,10 +9,13 @@ import {
   ArrowDown,
   Loader2,
   Inbox,
+  Calendar,
+  X,
 } from 'lucide-vue-next';
 import { applicationApi } from '@services/application.api';
 import { companyApi } from '@services/company.api';
 import { jobApi, type JobNameItem } from '@services/job.api';
+import { interviewApi } from '@/services/interview.api';
 import { getSocket } from '@services/socket';
 import { useToastStore } from '@stores/toast';
 import ApplicationDetailPanel from '@components/employer/ApplicationDetailPanel.vue';
@@ -44,15 +47,6 @@ const avatarInitial = (name: string): string => {
   return t ? t.charAt(0).toLocaleUpperCase('vi-VN') : '?';
 };
 
-
-/**
- * Format ISO date → "HH:mm" (vd "14:30") — compact cho list row.
- * Hover để xem ngày đầy đủ qua `title="formatDate(...)"`.
- */
-const formatTime = (iso: string): string => {
-  const d = dayjs(iso);
-  return d.isValid() ? d.format('HH:mm') : iso;
-};
 
 const applications = ref<Application[]>([]);
 const toast = useToastStore();
@@ -285,9 +279,7 @@ const mapRow = (row: EmployerApplicationRow, fallbackIdx: number): Application =
     position: row.jobTitle ?? '',
     status: row.status,
     match: matchNum !== null && Number.isFinite(matchNum) ? matchNum : null,
-    // Giữ ISO gốc để `formatTime` (HH:mm trong list) + `formatDate`
-    // (D Thg M tooltip) đều parse được dayjs. Format trước đây 'MMM D, YYYY'
-    // không có giờ → HH:mm trả rỗng.
+    // Giữ ISO gốc để `formatDate` format hiển thị đầy đủ ngày giờ "HH:mm · DD/MM/YYYY"
     date: dayjs(row.appliedAt).isValid() ? row.appliedAt : '',
     applicationId: row.id,
   };
@@ -404,7 +396,34 @@ const onStatusChanged = (payload: {
   }
 };
 
+const isCalendarConnected = ref(false);
+const calendarLoaded = ref(false);
+const isCalendarDismissed = ref(false);
+
+const checkCalendarStatus = async (): Promise<void> => {
+  try {
+    const res = await interviewApi.getCalendarStatus();
+    if (res.data?.success && res.data.data) {
+      isCalendarConnected.value = Boolean(res.data.data.isConnected);
+    }
+  } catch {
+    // Không chặn trang danh sách ứng tuyển nếu lỗi mạng/dịch vụ
+  } finally {
+    calendarLoaded.value = true;
+  }
+};
+
+const onCalendarStorage = (event: StorageEvent): void => {
+  if (event.key === 'jobmatch_calendar_sync') {
+    void checkCalendarStatus();
+  }
+};
+
 onMounted(async () => {
+  void checkCalendarStatus();
+  window.addEventListener('storage', onCalendarStorage);
+  window.addEventListener('focus', checkCalendarStatus);
+
   try {
     const { data } = await companyApi.getMyCompany();
     if (data.data?.role) {
@@ -531,6 +550,8 @@ watch(
 
 onUnmounted(() => {
   if (rowRaf !== null) cancelAnimationFrame(rowRaf);
+  window.removeEventListener('storage', onCalendarStorage);
+  window.removeEventListener('focus', checkCalendarStatus);
   document.removeEventListener('mousedown', onDocClick, true);
   getSocket().off('application:new', onApplicationNew);
   getSocket().off('application:scored', onApplicationScored);
@@ -539,9 +560,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="bg-[#f7f9fc] font-poppins text-[#17233c]">
+  <div class="w-full min-h-full flex-1 bg-[#f7f9fc] font-poppins text-[#17233c] flex flex-col">
     <div
-      class="flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden bg-white shadow-[0_10px_40px_rgba(31,52,85,.08)]"
+      class="w-full flex-1 relative flex flex-col lg:flex-row lg:h-screen lg:overflow-hidden bg-white shadow-[0_10px_40px_rgba(31,52,85,.08)]"
     >
       <!-- ============ Main: list ============ -->
       <main class="min-w-0 flex-1 p-4 sm:p-5 lg:p-6 overflow-y-auto lg:overflow-y-hidden scrollbar-thin main-list-area">
@@ -549,6 +570,38 @@ onUnmounted(() => {
           <div>
             <h1 class="text-xl font-semibold text-gray-900 tracking-tight">Danh sách ứng tuyển</h1>
             <p class="text-[12px] text-[#8190a5]">Quản lý các đơn ứng tuyển và duy trì quy trình tuyển dụng của bạn.</p>
+          </div>
+
+          <!-- Dòng thông báo màu vàng khi chưa kết nối Google Calendar -->
+          <div
+            v-if="calendarLoaded && !isCalendarConnected && !isCalendarDismissed"
+            class="flex items-center justify-between gap-3 rounded-lg border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-900 shadow-xs transition-all"
+          >
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+                <Calendar :size="13" />
+              </span>
+              <p class="truncate sm:whitespace-normal">
+                Tài khoản của bạn chưa kết nối <strong>Google Calendar & Meet</strong> để tự động tạo link họp và đồng bộ lịch phỏng vấn.
+                <router-link
+                  to="/employer/settings?tab=dich-vu"
+                  class="ml-1.5 font-semibold text-amber-800 underline underline-offset-2 hover:text-amber-950 inline-flex items-center gap-0.5"
+                >
+                  Kết nối ngay
+                  <ChevronRight :size="13" />
+                </router-link>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="shrink-0 rounded p-1 text-amber-600 hover:bg-amber-100/80 hover:text-amber-900 transition cursor-pointer"
+              title="Đóng thông báo"
+              aria-label="Đóng thông báo"
+              @click="isCalendarDismissed = true"
+            >
+              <X :size="14" />
+            </button>
           </div>
           <div class="flex items-center gap-2 flex-wrap">
             <!-- 2 Tabs chỉ hiển thị khi Owner đăng nhập: 'Của công ty' và 'Của tôi' (style đơn giản như MyResumesView) -->
@@ -677,7 +730,7 @@ onUnmounted(() => {
 
           <!-- Column headers -->
           <div
-            class="grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.7fr_1.7fr_1fr_1fr_0.7fr] items-center border-y border-[#eef1f5] px-4 py-3 text-[12px] font-medium text-[#7c889a]"
+            class="grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.6fr_1.5fr_0.9fr_0.9fr_1.1fr] items-center border-y border-[#eef1f5] px-4 py-3 text-[12px] font-medium text-[#7c889a]"
           >
             <div>Ứng viên</div>
             <div>Việc làm</div>
@@ -705,7 +758,7 @@ onUnmounted(() => {
               <div
                 v-for="n in (limit || 7)"
                 :key="'skel-' + n"
-                class="grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.7fr_1.7fr_1fr_1fr_0.7fr] items-center px-4 py-3 animate-pulse"
+                class="grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.6fr_1.5fr_0.9fr_0.9fr_1.1fr] items-center px-4 py-3 animate-pulse"
               >
                 <!-- Application / Candidate skeleton -->
                 <div class="flex min-w-0 items-center gap-2">
@@ -734,7 +787,7 @@ onUnmounted(() => {
 
                 <!-- Applied Time skeleton -->
                 <div class="hidden sm:block">
-                  <div class="h-3 bg-gray-200/70 rounded w-14" />
+                  <div class="h-3 bg-gray-200/70 rounded w-24" />
                 </div>
               </div>
             </template>
@@ -744,9 +797,9 @@ onUnmounted(() => {
               <div
                 v-for="(a, i) in displayedApplications"
                 :key="`${a.email}-${i}`"
-                class="relative grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.7fr_1.7fr_1fr_1fr_0.7fr] items-center px-4 py-2.5 text-[13px] cursor-pointer transition-all duration-200 nt-row"
-                :style="{ animationDelay: `${Math.min(300, i * 40)}ms` }"
+                class="relative grid grid-cols-[1.5fr_1.2fr_0.7fr_0.7fr] sm:grid-cols-[1.6fr_1.5fr_0.9fr_0.9fr_1.1fr] items-center px-4 py-2.5 text-[13px] cursor-pointer transition-all duration-200 nt-row"
                 :class="isSelected(a) ? 'bg-[#edf4ff] font-medium' : 'bg-white hover:bg-gray-50'"
+                :style="{ animationDelay: `${Math.min(300, i * 40)}ms` }"
                 @click="selectApplication(a)"
               >
                 <!-- Active bar when selected -->
@@ -828,7 +881,7 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Applied -->
-                <div class="hidden sm:block text-[12px] text-[#475569]" :title="formatDate(a.date)">{{ formatTime(a.date) }}</div>
+                <div class="hidden sm:block text-[12px] text-[#475569] whitespace-nowrap">{{ formatDate(a.date) }}</div>
               </div>
             </template>
 
@@ -915,40 +968,43 @@ onUnmounted(() => {
 
 <style scoped>
 /*
- * Main list area smooth flex resize transition
+ * Main list area
  */
 .main-list-area {
   transition: all 0.35s cubic-bezier(0.25, 1, 0.5, 1);
 }
 
 /*
- * Detail panel slide & contraction animation
+ * Detail panel slide animation (Slide-over drawer 60%)
  */
 .panel-slide-enter-active,
 .panel-slide-leave-active {
-  transition: all 0.35s cubic-bezier(0.25, 1, 0.5, 1);
-  overflow: hidden !important;
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
 }
 
 @media (min-width: 1024px) {
   .panel-slide-enter-from,
   .panel-slide-leave-to {
-    max-width: 0 !important;
-    min-width: 0 !important;
-    width: 0 !important;
+    transform: translateX(100%);
     opacity: 0;
-    transform: translateX(40px);
-    border-left-color: transparent !important;
+  }
+  .panel-slide-enter-to,
+  .panel-slide-leave-from {
+    transform: translateX(0);
+    opacity: 1;
   }
 }
 
 @media (max-width: 1023px) {
   .panel-slide-enter-from,
   .panel-slide-leave-to {
-    max-height: 0 !important;
+    transform: translateY(100%);
     opacity: 0;
-    transform: translateY(30px);
-    border-top-color: transparent !important;
+  }
+  .panel-slide-enter-to,
+  .panel-slide-leave-from {
+    transform: translateY(0);
+    opacity: 1;
   }
 }
 

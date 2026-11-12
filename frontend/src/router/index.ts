@@ -23,6 +23,8 @@ const routes: RouteRecordRaw[] = [
   // có tài khoản). Token 64 hex trong URL là proof-of-access duy nhất.
   // Link đến từ email n8n `reference_verify` (xem referenceVerify service).
   { path: '/verify/reference/:token', name: 'reference-verify', component: () => import('@views/public/RefereeVerifyView.vue') },
+  // Phỏng vấn — trang PUBLIC cho ứng viên phản hồi lời mời qua link email (Xác nhận / Đổi lịch / Từ chối)
+  { path: '/interviews/respond', name: 'interview-respond', component: () => import('@views/public/InterviewResponseView.vue') },
   // AI test — trang PUBLIC cho candidate làm bài qua link email (n8n
   // `ai_test_assign`). Token = proof-of-access, không login.
   { path: '/test/:token', name: 'take-test', component: () => import('@views/public/TakeTestView.vue') },
@@ -114,19 +116,24 @@ const routes: RouteRecordRaw[] = [
 
       // Tuyển dụng
       { path: 'jobs', name: 'employer-jobs', component: () => import('@views/employer/PostedJobsView.vue') },
-      { path: 'jobs/:id', name: 'employer-job-detail', alias: ['jobs/slug/:slug', 'jobs/by-slug/:slug'], component: () => import('@views/employer/JobDetailView.vue') },
+      { path: 'jobs/:id', name: 'employer-job-detail', component: () => import('@views/employer/JobDetailView.vue') },
+      { path: 'jobs/slug/:slug', component: () => import('@views/employer/JobDetailView.vue') },
+      { path: 'jobs/by-slug/:slug', component: () => import('@views/employer/JobDetailView.vue') },
       { path: 'applications', name: 'employer-applications', component: () => import('@views/employer/ApplicationsView.vue') },
       { path: 'interviews', name: 'employer-interviews', component: () => import('@views/employer/InterviewsView.vue') },
 
       // Công ty
       { path: 'company', name: 'employer-company', component: () => import('@views/employer/CompanyView.vue') },
       { path: 'company/members', name: 'employer-company-members', component: () => import('@views/employer/CompanyMembersView.vue') },
+      // URL cũ khi trang còn tách riêng — giữ redirect để bookmark không chết.
+      { path: 'company-profile', redirect: '/employer/company' },
 
       // Hỗ trợ
       { path: 'chat/:id?', name: 'e-chat', component: ChatView },
       //{ path: 'notifications', name: 'employer-notifications', component: () => import('@views/notifications/NotificationsView.vue') },
       { path: 'notifications', name: 'employer-notifications', component: () => import('@views/NotificationsView.vue') },
-      { path: 'settings', name: 'employer-settings', component: () => import('@views/employer/SettingsView.vue') },
+      { path: 'settings', name: 'employer-settings', alias: ['profile'], component: () => import('@views/employer/SettingsView.vue') },
+      { path: 'profile', name: 'employer-profile', component: () => import('@views/employer/SettingsView.vue') },
 
       // Gói dịch vụ / billing
       { path: 'pricing', name: 'employer-pricing', component: () => import('@views/employer/PricingView.vue') },
@@ -197,6 +204,26 @@ const routes: RouteRecordRaw[] = [
       if (auth.user?.role === 'employer') return { name: 'employer-notifications' };
       if (auth.user?.role === 'admin') return { name: 'admin-dashboard' };
       return { name: 'candidate-notifications' };
+    },
+  },
+
+  // Billing — route dùng chung, tự động redirect theo role kèm query parameters
+  {
+    path: '/billing/success',
+    name: 'billing-success-root',
+    redirect: (to) => {
+      const auth = useAuthStore();
+      const prefix = auth.user?.role === 'employer' ? '/employer' : '/candidate';
+      return { path: `${prefix}/billing/success`, query: to.query };
+    },
+  },
+  {
+    path: '/billing/cancel',
+    name: 'billing-cancel-root',
+    redirect: (to) => {
+      const auth = useAuthStore();
+      const prefix = auth.user?.role === 'employer' ? '/employer' : '/candidate';
+      return { path: `${prefix}/billing/cancel`, query: to.query };
     },
   },
 
