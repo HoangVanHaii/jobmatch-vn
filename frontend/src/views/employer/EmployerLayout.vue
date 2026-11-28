@@ -22,6 +22,9 @@ const getRouteKey = (route: RouteLocationNormalizedLoaded): string => {
   if (route.name === 'employer-job-detail') {
     return 'employer-job-detail';
   }
+  if (route.name === 'employer-jobs') {
+    return 'employer-jobs';
+  }
   if (route.name === 'e-chat') {
     return 'e-chat';
   }

@@ -23,6 +23,12 @@ const getOAuth2Client = (): OAuth2Client => {
   );
 };
 
+const isInvalidGrantError = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { message?: string; response?: { data?: { error?: string } } };
+  return e.response?.data?.error === 'invalid_grant' || e.message === 'invalid_grant';
+};
+
 export const googleCalendarService = {
   /**
    * Sinh URL để HR chuyển hướng tới Google cấp quyền
@@ -296,6 +302,14 @@ export const googleCalendarService = {
       };
     } catch (err) {
       logger.error({ err, userId: params.userId }, 'googleCalendarService.createEvent failed');
+      if (isInvalidGrantError(err)) {
+        await googleCalendarService.disconnect(params.userId);
+        throw new AppError(
+          400,
+          'GOOGLE_CALENDAR_EXPIRED',
+          'Kết nối Google Calendar đã hết hạn, vui lòng kết nối lại để tạo link Google Meet.',
+        );
+      }
       return null;
     }
   },

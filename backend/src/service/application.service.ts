@@ -23,7 +23,7 @@ import {
   companyMembers,
   interviews,
 } from '../db/schema';
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { logger } from '../config/logger';
 import { notificationService } from './notification.service';
@@ -584,6 +584,32 @@ export const listMine = async (
  *     trả 403 chứng tỏ id tồn tại → leak. Với 404 cả 2 case (không tồn tại /
  *     không có quyền) trả cùng status → không leak.
  */
+/**
+ * Kiểm tra employer có quyền truy cập/xử lý đơn ứng tuyển của job hay không:
+ * - Nếu job đã gán `assignedTo`: chỉ `assignedTo` hoặc `owner` (active) của công ty.
+ * - Nếu chưa gán: `postedBy` hoặc `owner` (active) của công ty.
+ */
+const canEmployerAccessJob = async (
+  job: { companyId?: string | null; postedBy?: string | null; assignedTo?: string | null },
+  employerId: string,
+): Promise<boolean> => {
+  const effectiveOwnerId = job.assignedTo || job.postedBy;
+  if (effectiveOwnerId === employerId) return true;
+  if (!job.companyId) return false;
+  const [membership] = await db
+    .select({ role: companyMembers.role })
+    .from(companyMembers)
+    .where(
+      and(
+        eq(companyMembers.companyId, job.companyId),
+        eq(companyMembers.userId, employerId),
+        eq(companyMembers.status, 'active'),
+      ),
+    )
+    .limit(1);
+  return membership?.role === 'owner';
+};
+
 export const getById = async (
   applicationId: string,
   userId: string,
@@ -628,24 +654,12 @@ export const getById = async (
   if (userRole === 'candidate' && row.candidateId !== userId) {
     throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
   }
+
   if (userRole === 'employer') {
-    let canAccess = row.jobPostedBy === userId || row.jobAssignedTo === userId;
-    if (!canAccess && row.companyId) {
-      const [membership] = await db
-        .select({ role: companyMembers.role })
-        .from(companyMembers)
-        .where(
-          and(
-            eq(companyMembers.companyId, row.companyId),
-            eq(companyMembers.userId, userId),
-            eq(companyMembers.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (membership?.role === 'owner') {
-        canAccess = true;
-      }
-    }
+    const canAccess = await canEmployerAccessJob(
+      { companyId: row.companyId, postedBy: row.jobPostedBy, assignedTo: row.jobAssignedTo },
+      userId,
+    );
     if (!canAccess) {
       throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
     }
@@ -743,28 +757,12 @@ export const listByJob = async (
   }
 
   if (employerRole !== 'admin') {
-    let canAccess = job.postedBy === employerId || job.assignedTo === employerId;
-    if (!canAccess && job.companyId) {
-      const [membership] = await db
-        .select({ role: companyMembers.role })
-        .from(companyMembers)
-        .where(
-          and(
-            eq(companyMembers.companyId, job.companyId),
-            eq(companyMembers.userId, employerId),
-            eq(companyMembers.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (membership?.role === 'owner') {
-        canAccess = true;
-      }
-    }
+    const canAccess = await canEmployerAccessJob(job, employerId);
     if (!canAccess) {
       throw new AppError(
         403,
         'JOB_FORBIDDEN',
-        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người tạo, người được gán, hoặc chủ doanh nghiệp mới có quyền).',
+        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người phụ trách hoặc chủ doanh nghiệp mới có quyền).',
       );
     }
   }
@@ -869,13 +867,18 @@ export const listByCompany = async (
       .filter((m) => m.role === 'member')
       .map((m) => m.companyId);
 
+    const isEffectiveAssignee = or(
+      eq(jobs.assignedTo, employerId),
+      and(isNull(jobs.assignedTo), eq(jobs.postedBy, employerId)),
+    );
+
     const scopedConditions = [];
     if (ownerCompanyIds.length > 0) {
       if (scope === 'me') {
         scopedConditions.push(
           and(
             inArray(jobs.companyId, ownerCompanyIds),
-            or(eq(jobs.postedBy, employerId), eq(jobs.assignedTo, employerId)),
+            isEffectiveAssignee,
           ),
         );
       } else {
@@ -886,7 +889,7 @@ export const listByCompany = async (
       scopedConditions.push(
         and(
           inArray(jobs.companyId, memberCompanyIds),
-          or(eq(jobs.postedBy, employerId), eq(jobs.assignedTo, employerId)),
+          isEffectiveAssignee,
         ),
       );
     }
@@ -1123,28 +1126,12 @@ export const recomputeMatch = async (
   }
 
   if (employerRole !== 'admin') {
-    let canAccess = job.postedBy === employerId || job.assignedTo === employerId;
-    if (!canAccess && job.companyId) {
-      const [membership] = await db
-        .select({ role: companyMembers.role })
-        .from(companyMembers)
-        .where(
-          and(
-            eq(companyMembers.companyId, job.companyId),
-            eq(companyMembers.userId, employerId),
-            eq(companyMembers.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (membership?.role === 'owner') {
-        canAccess = true;
-      }
-    }
+    const canAccess = await canEmployerAccessJob(job, employerId);
     if (!canAccess) {
       throw new AppError(
         403,
         'JOB_FORBIDDEN',
-        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người tạo, người được gán, hoặc chủ doanh nghiệp mới có quyền).',
+        'Bạn không có quyền quản lý đơn ứng tuyển của tin này (chỉ người phụ trách hoặc chủ doanh nghiệp mới có quyền).',
       );
     }
   }

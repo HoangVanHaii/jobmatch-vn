@@ -98,6 +98,7 @@ export const cvMatchWorker = new Worker(
         industry: jobs.industry,
         // Employer nhận event 'application:scored' khi điểm chấm xong.
         postedBy: jobs.postedBy,
+        assignedTo: jobs.assignedTo,
       })
       .from(jobs)
       .where(eq(jobs.id, jobId))
@@ -259,8 +260,8 @@ export const cvMatchWorker = new Worker(
 
       // Employer-side: list ứng tuyển đang hiển thị score=0 lúc queue chưa
       // xong — bắn event riêng để FE employer cập nhật điểm tức thời.
-      if (dbJob.postedBy) {
-        notificationGateway.emitToUser(dbJob.postedBy, 'application:scored', {
+      if (dbJob.assignedTo || dbJob.postedBy) {
+        notificationGateway.emitToUser(dbJob.assignedTo ? dbJob.assignedTo : dbJob.postedBy, 'application:scored', {
           applicationId,
           jobId,
           matchPercent: result.data.matchPercent,

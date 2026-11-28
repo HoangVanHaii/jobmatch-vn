@@ -40,6 +40,8 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/vi';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { useEmployerJobStore } from '@stores/employerJob';
+import { useAuthStore } from '@stores/auth';
+import { useCompanyMemberStore } from '@stores/companyMember';
 import { useDebounce } from '@composables/useDebounce';
 import { useLocations } from '@composables/useLocations';
 import { jobApi } from '@services/job.api';
@@ -54,17 +56,52 @@ dayjs.extend(relativeTime);
 dayjs.locale('vi');
 
 const store = useEmployerJobStore();
+const auth = useAuthStore();
+const memberStore = useCompanyMemberStore();
 const { items, total, page, pageSize, totalPages, loading, error, counts } = storeToRefs(store);
 const toast = useToastStore();
 const router = useRouter();
 const route = useRoute();
 
 /**
+ * Fetch trang membership đầu tiên (có cache trong store) để biết role của viewer
+ * (`owner` hay `member`) trong công ty, phục vụ phân quyền nút Chỉnh sửa.
+ */
+watch(
+  () => items.value[0]?.companyId,
+  (companyId) => {
+    if (companyId && !memberStore.getPage(companyId)) {
+      void memberStore.fetchPage(companyId);
+    }
+  },
+  { immediate: true },
+);
+
+/**
+ * Chỉ admin, owner (active) của công ty, hoặc người đang phụ trách (`assignedTo`,
+ * fallback `postedBy` nếu chưa assign) mới có quyền chỉnh sửa.
+ */
+const canEditJob = (job: JobListItem): boolean => {
+  if (!auth.user) return false;
+  if (auth.user.role === 'admin') return true;
+  const effectiveAssigneeId = job.assignedTo || job.postedBy;
+  if (effectiveAssigneeId === auth.user.id) {
+    return true;
+  }
+  if (!job.companyId) return false;
+  const me = memberStore.getMe(job.companyId);
+  return !!me && me.role === 'owner' && me.status === 'active';
+};
+
+/**
  * Cờ đánh dấu đã hoàn thành lượt fetch danh sách đầu tiên của lần mount này.
  * Giữ skeleton khớp bố cục thật trong lần tải đầu, tránh nháy trang trắng hoặc
  * rơi vào trạng thái rỗng tạm thời trước khi API phản hồi.
  */
-const initialLoaded = ref(items.value.length > 0);
+const initialLoaded = ref(
+  items.value.length > 0 &&
+    store.query.scope === (route.query.tab === 'mine' ? 'me' : 'company'),
+);
 
 /**
  * Chu kỳ hiệu ứng khi dữ liệu danh sách thay đổi (filter, search, tab, sort, phân trang).
@@ -948,24 +985,40 @@ interface ActionButtonConfig {
 }
 
 const getActionButtonConfig = (job: JobListItem): ActionButtonConfig => {
+  const editable = canEditJob(job);
   switch (job.status) {
     case 'expired':
       return {
         label: 'Gia hạn',
-        classes: 'bg-primary-600 text-white hover:bg-primary-700',
-        onClick: () => openEditModal(job.id),
+        classes: editable
+          ? 'bg-primary-600 text-white hover:bg-primary-700'
+          : 'bg-gray-100 text-gray-400 cursor-not-allowed',
+        disabled: !editable,
+        onClick: () => {
+          if (editable) openEditModal(job.id);
+        },
       };
     case 'draft':
       return {
         label: 'Đăng tin',
-        classes: 'bg-primary-600 text-white hover:bg-primary-700',
-        onClick: () => openEditModal(job.id),
+        classes: editable
+          ? 'bg-primary-600 text-white hover:bg-primary-700'
+          : 'bg-gray-100 text-gray-400 cursor-not-allowed',
+        disabled: !editable,
+        onClick: () => {
+          if (editable) openEditModal(job.id);
+        },
       };
     case 'closed':
       return {
         label: 'Mở lại',
-        classes: 'border border-primary-600 text-primary-600 bg-white hover:bg-primary-50',
-        onClick: () => openEditModal(job.id),
+        classes: editable
+          ? 'border border-primary-600 text-primary-600 bg-white hover:bg-primary-50'
+          : 'border border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed',
+        disabled: !editable,
+        onClick: () => {
+          if (editable) openEditModal(job.id);
+        },
       };
     case 'ai_flagged':
       return {
@@ -1115,6 +1168,7 @@ const handleMenuAction = (action: 'view-applies' | 'publish' | 'reopen' | 'flagg
     case 'publish':
     case 'reopen':
     case 'edit':
+      if (!canEditJob(job)) return;
       openEditModal(jobId);
       break;
     case 'flagged-reason':
@@ -1126,6 +1180,7 @@ const handleMenuAction = (action: 'view-applies' | 'publish' | 'reopen' | 'flagg
       }
       break;
     case 'delete':
+      if (!canEditJob(job)) return;
       askDelete(jobId);
       break;
   }
@@ -1137,9 +1192,11 @@ const handleMenuAction = (action: 'view-applies' | 'publish' | 'reopen' | 'flagg
 const deleteConfirmId = ref<string | null>(null);
 const deleteConfirmTitle = ref<string>('');
 const askDelete = (jobId: string): void => {
+  const targetJob = items.value.find((j) => j.id === jobId);
+  if (targetJob && !canEditJob(targetJob)) return;
   activeRowMenuId.value = null;
   deleteConfirmId.value = jobId;
-  deleteConfirmTitle.value = items.value.find((j) => j.id === jobId)?.title ?? '';
+  deleteConfirmTitle.value = targetJob?.title ?? '';
 };
 const cancelDelete = (): void => {
   deleteConfirmId.value = null;
@@ -1164,6 +1221,8 @@ const confirmDeleteAction = async (): Promise<void> => {
 const editModalJobId = ref<string | null>(null);
 const editModalOpen = ref(false);
 const openEditModal = (jobId: string): void => {
+  const targetJob = items.value.find((j) => j.id === jobId);
+  if (targetJob && !canEditJob(targetJob)) return;
   activeRowMenuId.value = null;
   editModalJobId.value = jobId;
   editModalOpen.value = true;
@@ -1253,13 +1312,12 @@ const navigateToDetail = (job: JobListItem): void => {
  * ==========================================================================*/
 onMounted(async () => {
   const initialScope = activeTab.value === 'mine' ? 'me' : 'company';
-  if (items.value.length === 0) {
-    try {
-      await store.fetchList({ scope: initialScope }, 1);
-    } finally {
-      initialLoaded.value = true;
-    }
-  } else {
+  // Luôn reset filter cũ trong store và fetch lại khi mount để đồng bộ với
+  // state mặc định của view, tránh giữ dữ liệu stale hoặc lệch tab khi quay lại.
+  store.resetFilters();
+  try {
+    await store.fetchList({ scope: initialScope }, 1);
+  } finally {
     initialLoaded.value = true;
   }
   void fetchIndustries();
@@ -2367,10 +2425,15 @@ onUnmounted(() => {
             <div class="flex items-center gap-2">
               <button
                 type="button"
-                class="h-8 px-2.5 rounded-lg border border-gray-200 bg-white text-xs font-medium text-gray-700 hover:bg-gray-50 inline-flex items-center gap-1"
+                :disabled="!canEditJob(job)"
+                :title="!canEditJob(job) ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể chỉnh sửa' : undefined"
+                class="h-8 px-2.5 rounded-lg border border-gray-200 bg-white text-xs font-medium inline-flex items-center gap-1"
+                :class="canEditJob(job)
+                  ? 'text-gray-700 hover:bg-gray-50 cursor-pointer'
+                  : 'text-gray-400 bg-gray-50 opacity-60 cursor-not-allowed'"
                 @click.stop="openEditModal(job.id)"
               >
-                <Pencil class="h-3 w-3 text-gray-500" />
+                <Pencil class="h-3 w-3" :class="canEditJob(job) ? 'text-gray-500' : 'text-gray-300'" />
                 <span>Sửa</span>
               </button>
               <button
@@ -2527,10 +2590,19 @@ onUnmounted(() => {
             type="button"
             role="menuitem"
             tabindex="-1"
-            class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-primary-600 hover:bg-primary-50 focus:bg-primary-50 focus-visible:bg-primary-50 transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :disabled="!canEditJob(activeMenuJob)"
+            :title="!canEditJob(activeMenuJob) ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể đăng tin' : undefined"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :class="canEditJob(activeMenuJob)
+              ? 'cursor-pointer text-primary-600 hover:bg-primary-50 focus:bg-primary-50 focus-visible:bg-primary-50'
+              : 'text-slate-400 cursor-not-allowed'"
             @click="handleMenuAction('publish')"
           >
-            <Send class="h-4 w-4 shrink-0 text-primary-500 transition-colors" aria-hidden="true" />
+            <Send
+              class="h-4 w-4 shrink-0 transition-colors"
+              :class="canEditJob(activeMenuJob) ? 'text-primary-500' : 'text-slate-300'"
+              aria-hidden="true"
+            />
             <span class="truncate">Đăng tin</span>
           </button>
 
@@ -2540,10 +2612,19 @@ onUnmounted(() => {
             type="button"
             role="menuitem"
             tabindex="-1"
-            class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-primary-600 hover:bg-primary-50 focus:bg-primary-50 focus-visible:bg-primary-50 transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :disabled="!canEditJob(activeMenuJob)"
+            :title="!canEditJob(activeMenuJob) ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể mở lại tin' : undefined"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :class="canEditJob(activeMenuJob)
+              ? 'cursor-pointer text-primary-600 hover:bg-primary-50 focus:bg-primary-50 focus-visible:bg-primary-50'
+              : 'text-slate-400 cursor-not-allowed'"
             @click="handleMenuAction('reopen')"
           >
-            <RotateCcw class="h-4 w-4 shrink-0 text-primary-500 transition-colors" aria-hidden="true" />
+            <RotateCcw
+              class="h-4 w-4 shrink-0 transition-colors"
+              :class="canEditJob(activeMenuJob) ? 'text-primary-500' : 'text-slate-300'"
+              aria-hidden="true"
+            />
             <span class="truncate">Mở lại tin</span>
           </button>
 
@@ -2577,10 +2658,19 @@ onUnmounted(() => {
             type="button"
             role="menuitem"
             tabindex="-1"
-            class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-normal text-slate-700 hover:bg-slate-100/80 focus:bg-slate-100/80 focus-visible:bg-slate-100/80 transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :disabled="!canEditJob(activeMenuJob)"
+            :title="!canEditJob(activeMenuJob) ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể chỉnh sửa' : undefined"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-normal transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :class="canEditJob(activeMenuJob)
+              ? 'cursor-pointer text-slate-700 hover:bg-slate-100/80 focus:bg-slate-100/80 focus-visible:bg-slate-100/80'
+              : 'text-slate-400 cursor-not-allowed'"
             @click="handleMenuAction('edit')"
           >
-            <Pencil class="h-4 w-4 shrink-0 text-slate-400 group-hover:text-slate-600 transition-colors" aria-hidden="true" />
+            <Pencil
+              class="h-4 w-4 shrink-0 transition-colors"
+              :class="canEditJob(activeMenuJob) ? 'text-slate-400 group-hover:text-slate-600' : 'text-slate-300'"
+              aria-hidden="true"
+            />
             <span class="truncate">Chỉnh sửa</span>
           </button>
 
@@ -2592,10 +2682,19 @@ onUnmounted(() => {
             type="button"
             role="menuitem"
             tabindex="-1"
-            class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-normal text-red-600 hover:bg-red-50/80 focus:bg-red-50/80 focus-visible:bg-red-50/80 transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :disabled="!canEditJob(activeMenuJob)"
+            :title="!canEditJob(activeMenuJob) ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể xoá' : undefined"
+            class="group flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-normal transition-colors duration-150 focus:outline-none motion-reduce:transition-none"
+            :class="canEditJob(activeMenuJob)
+              ? 'cursor-pointer text-red-600 hover:bg-red-50/80 focus:bg-red-50/80 focus-visible:bg-red-50/80'
+              : 'text-slate-400 cursor-not-allowed'"
             @click="handleMenuAction('delete')"
           >
-            <Trash2 class="h-4 w-4 shrink-0 text-red-500 transition-colors" aria-hidden="true" />
+            <Trash2
+              class="h-4 w-4 shrink-0 transition-colors"
+              :class="canEditJob(activeMenuJob) ? 'text-red-500' : 'text-slate-300'"
+              aria-hidden="true"
+            />
             <span class="truncate">Xoá tin</span>
           </button>
         </div>
