@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { db } from '../config/database';
 import { jobs, companies, jobSkills, jobAiScans, jobAiFlags, companyMembers, users, userProfiles } from '../db/schema';
-import { eq, desc, asc, and, or, ilike, sql, inArray, gt, lt, type SQL } from 'drizzle-orm';
+import { eq, desc, asc, and, or, ilike, sql, inArray, isNull, gt, lt, type SQL } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { logger } from '../config/logger';
 import { notificationService } from './notification.service';
@@ -176,17 +176,17 @@ const getAdjacentJobs = async (
 
 /**
  * Kiểm tra quyền quản lý tin tuyển dụng:
- * - Là người tạo tin (`postedBy`)
- * - Hoặc là người được phân công phụ trách (`assignedTo`)
- * - Hoặc là Owner của công ty sở hữu tin
+ * - Nếu tin đã có người được gán (`assignedTo`): chỉ `assignedTo` hoặc Owner mới có quyền
+ *   (người tạo ban đầu `postedBy` không còn quyền nếu đã bàn giao cho người khác).
+ * - Nếu chưa gán (`assignedTo` null): người tạo (`postedBy`) hoặc Owner có quyền.
  */
 const assertCanManageJob = async (
   job: { postedBy: string; assignedTo?: string | null; companyId: string },
   userId: string,
   actionMsg = 'thao tác trên tin tuyển dụng này',
 ): Promise<void> => {
-  const isDirectPerson = job.postedBy === userId || job.assignedTo === userId;
-  if (isDirectPerson) return;
+  const effectiveOwnerId = job.assignedTo || job.postedBy;
+  if (effectiveOwnerId === userId) return;
 
   const [membership] = await db
     .select({ role: companyMembers.role })
@@ -227,8 +227,8 @@ export const jobService = {
       if (userContext.role === 'member' || userContext.scope === 'me') {
         conditions.push(
           or(
-            eq(jobs.postedBy, userContext.userId),
             eq(jobs.assignedTo, userContext.userId),
+            and(isNull(jobs.assignedTo), eq(jobs.postedBy, userContext.userId)),
           )!,
         );
       }
@@ -257,18 +257,16 @@ export const jobService = {
     if (companyId) {
       conditions.push(eq(jobs.companyId, companyId));
 
-      // Phân quyền / Phạm vi tin tuyển dụng:
-      // - Member thường hoặc scope='me': Chỉ thấy tin do mình tạo (postedBy) HOẶC được gán (assignedTo)
-      // - Owner (mặc định scope='company'): Thấy toàn bộ tin của công ty
-      if (userContext) {
-        if (userContext.role === 'member' || userContext.scope === 'me') {
-          conditions.push(
-            or(
-              eq(jobs.postedBy, userContext.userId),
-              eq(jobs.assignedTo, userContext.userId),
-            )!,
-          );
-        }
+      // Phạm vi tin tuyển dụng:
+      // - scope='me': Chỉ thấy tin do mình tạo (postedBy) HOẶC được gán (assignedTo)
+      // - scope='company' (mặc định): Cả owner lẫn member đều xem được danh sách tin của công ty
+      if (userContext?.scope === 'me') {
+        conditions.push(
+          or(
+            eq(jobs.postedBy, userContext.userId),
+            eq(jobs.assignedTo, userContext.userId),
+          )!,
+        );
       }
     } else if (filters.status && filters.status.length > 0) {
       conditions.push(inArray(jobs.status, filters.status));

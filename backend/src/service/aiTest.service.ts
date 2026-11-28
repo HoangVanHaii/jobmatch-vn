@@ -21,6 +21,7 @@ import { AppError } from '../middleware/errorHandler';
 import {
   aiTests,
   applications,
+  companyMembers,
   jobs,
   testAssignments,
   userProfiles,
@@ -56,13 +57,47 @@ const generateToken = (): string => crypto.randomBytes(32).toString('hex');
  *     tốn Gemini.
  *   - Chưa có → insert 'generating' + enqueue BullMQ; FE poll/đợi socket.
  */
+/**
+ * Kiểm tra employer có quyền truy cập/tạo đề cho job:
+ * - admin, owner (active) của công ty, hoặc người phụ trách (`assignedTo || postedBy`).
+ */
+const assertEmployerCanAccessJob = async (
+  job: { companyId: string; postedBy: string; assignedTo?: string | null },
+  employerId: string,
+  employerRole: string,
+  err: { status: number; code: string; message: string } = {
+    status: 404,
+    code: 'JOB_NOT_FOUND',
+    message: 'Job không tồn tại',
+  },
+): Promise<void> => {
+  if (employerRole === 'admin') return;
+  const effectiveOwnerId = job.assignedTo || job.postedBy;
+  if (effectiveOwnerId === employerId) return;
+
+  const [membership] = await db
+    .select({ role: companyMembers.role })
+    .from(companyMembers)
+    .where(
+      and(
+        eq(companyMembers.companyId, job.companyId),
+        eq(companyMembers.userId, employerId),
+        eq(companyMembers.status, 'active'),
+      ),
+    )
+    .limit(1);
+
+  if (!membership || membership.role !== 'owner') {
+    throw new AppError(err.status, err.code, err.message);
+  }
+};
+
 export const generateOrReuse = async (input: {
   jobId: string;
   testType: 'iq' | 'english';
   employerId: string;
   employerRole: string;
 }): Promise<{ testId: string; status: string; reused: boolean }> => {
-  // Ownership: employer phải own job (postedBy / active member / admin).
   const [job] = await db
     .select({
       id: jobs.id,
@@ -70,6 +105,7 @@ export const generateOrReuse = async (input: {
       requirements: jobs.requirements,
       companyId: jobs.companyId,
       postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
     })
     .from(jobs)
     .where(eq(jobs.id, input.jobId))
@@ -78,9 +114,7 @@ export const generateOrReuse = async (input: {
   if (!job) {
     throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại');
   }
-  if (input.employerRole !== 'admin' && job.postedBy !== input.employerId) {
-    throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại');
-  }
+  await assertEmployerCanAccessJob(job, input.employerId, input.employerRole);
 
   // Reuse — đề 'ready' mới nhất của job + type.
   const [existing] = await db
@@ -193,15 +227,23 @@ export const regenerateTest = async (
   if (!test) throw new AppError(404, 'TEST_NOT_FOUND', 'Không tìm thấy đề thi');
 
   const [job] = await db
-    .select({ postedBy: jobs.postedBy, title: jobs.title, requirements: jobs.requirements })
+    .select({
+      companyId: jobs.companyId,
+      postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
+      title: jobs.title,
+      requirements: jobs.requirements,
+    })
     .from(jobs)
     .where(eq(jobs.id, test.jobId))
     .limit(1);
 
   if (!job) throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại');
-  if (employerRole !== 'admin' && job.postedBy !== employerId) {
-    throw new AppError(403, 'FORBIDDEN', 'Bạn không có quyền chỉnh sửa đề thi này');
-  }
+  await assertEmployerCanAccessJob(job, employerId, employerRole, {
+    status: 403,
+    code: 'FORBIDDEN',
+    message: 'Bạn không có quyền chỉnh sửa đề thi này',
+  });
 
   if (test.status === 'generating') {
     throw new AppError(400, 'IN_FLIGHT', 'Đề thi đang trong quá trình tạo');
@@ -279,14 +321,16 @@ export const listTestsForJob = async (
   employerRole: string,
 ) => {
   const [job] = await db
-    .select({ postedBy: jobs.postedBy })
+    .select({
+      companyId: jobs.companyId,
+      postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
+    })
     .from(jobs)
     .where(eq(jobs.id, jobId))
     .limit(1);
   if (!job) throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại');
-  if (employerRole !== 'admin' && job.postedBy !== employerId) {
-    throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại');
-  }
+  await assertEmployerCanAccessJob(job, employerId, employerRole);
 
   return db
     .select({
@@ -310,7 +354,9 @@ export const getTestDetail = async (testId: string, employerId: string, employer
     .select({
       id: aiTests.id,
       jobId: aiTests.jobId,
+      companyId: jobs.companyId,
       postedBy: jobs.postedBy,
+      assignedTo: jobs.assignedTo,
       testType: aiTests.testType,
       level: aiTests.level,
       status: aiTests.status,
@@ -326,9 +372,11 @@ export const getTestDetail = async (testId: string, employerId: string, employer
     .limit(1);
 
   if (!test) throw new AppError(404, 'TEST_NOT_FOUND', 'Đề test không tồn tại');
-  if (employerRole !== 'admin' && test.postedBy !== employerId) {
-    throw new AppError(404, 'TEST_NOT_FOUND', 'Đề test không tồn tại');
-  }
+  await assertEmployerCanAccessJob(test, employerId, employerRole, {
+    status: 404,
+    code: 'TEST_NOT_FOUND',
+    message: 'Đề test không tồn tại',
+  });
 
   return test;
 };

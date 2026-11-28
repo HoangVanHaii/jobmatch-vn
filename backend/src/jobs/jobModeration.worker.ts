@@ -126,18 +126,19 @@ export const jobModerationWorker = new Worker('jobModeration', async (job) => {
         'Worker: scan xong',
       );
 
-      // Realtime push tới người tạo tin (postedBy) và người phụ trách tin (assignedTo)
+      // Realtime push tới người bấm quét (postedBy từ job payload) và người phụ trách hiện tại (assignedTo || postedBy)
       const scanNotificationPayload = {
         jobId,
         verdict: result.data.verdict,
         score: result.data.score,
         flaggedCount: result.data.flags.length,
       };
-      if (dbJob.postedBy) {
-        notificationGateway.emitToUser(dbJob.postedBy, 'job_scan_complete', scanNotificationPayload);
-      }
-      if (dbJob.assignedTo && dbJob.assignedTo !== dbJob.postedBy) {
-        notificationGateway.emitToUser(dbJob.assignedTo, 'job_scan_complete', scanNotificationPayload);
+      const recipients = new Set<string>();
+      if (postedBy) recipients.add(postedBy);
+      const effectiveAssigneeId = dbJob.assignedTo || dbJob.postedBy;
+      if (effectiveAssigneeId) recipients.add(effectiveAssigneeId);
+      for (const recipientId of recipients) {
+        notificationGateway.emitToUser(recipientId, 'job_scan_complete', scanNotificationPayload);
       }
     } catch (err) {
       // Rollback quota ở attempt cuối (đã hết retry).
