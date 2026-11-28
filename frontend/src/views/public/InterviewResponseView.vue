@@ -70,9 +70,10 @@ const formatFullDate = (iso?: string | null): string => {
   return d.isValid() ? d.format('dddd, [ngày] DD/MM/YYYY') : '';
 };
 
-const formatTimeRange = (iso?: string | null, durationMin = 60): string => {
+const formatTimeRange = (iso?: string | null, durationMin?: number | null): string => {
   if (!iso) return '';
   const start = dayjs(iso);
+  if (durationMin == null) return start.format('HH:mm');
   const end = start.add(durationMin, 'minute');
   return `${start.format('HH:mm')} - ${end.format('HH:mm')}`;
 };
@@ -294,7 +295,9 @@ onMounted(loadDetails);
                   {{ formatFullDate(details.scheduledAt) }}
                 </p>
                 <p class="text-xs text-slate-600 font-medium">
-                  {{ formatTimeRange(details.scheduledAt, details.durationMin) }} (Khoảng {{ details.durationMin }} phút)
+                  {{ formatTimeRange(details.scheduledAt, details.durationMin) }}
+                  <template v-if="details.durationMin != null"> (Khoảng {{ details.durationMin }} phút)</template>
+                  <template v-else> (Chưa xác định thời lượng)</template>
                 </p>
               </div>
             </div>

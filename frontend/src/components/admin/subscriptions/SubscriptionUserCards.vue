@@ -66,9 +66,7 @@ const userStatsMap = computed(() => {
       cur.activeCount += 1;
       if (!cur.activePlanName) cur.activePlanName = s.planName;
     }
-    if (s.status !== 'pending' && s.status !== 'cancelled') {
-      cur.totalSpent += Number(s.priceVnd);
-    }
+    cur.totalSpent += Number(s.paidAmountVnd ?? 0);
     map.set(s.userId, cur);
   }
   return map;

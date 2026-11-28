@@ -21,7 +21,7 @@ export const applicationIdParamSchema = z.object({
 export type ApplicationIdParam = z.infer<typeof applicationIdParamSchema>;
 
 
-const APPLICATION_STATUSES = [
+export const APPLICATION_STATUSES = [
   'pending',
   'viewed',
   'screening',

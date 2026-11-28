@@ -55,6 +55,12 @@ export interface JobListItem {
   companyId: string;
   companyName: string | null;
   companyLogoUrl: string | null;
+  /** Admin-only metadata returned by GET /admin/jobs. */
+  companyStatus?: 'active' | 'banned' | 'removed' | null;
+  posterName?: string | null;
+  posterEmail?: string | null;
+  featured?: boolean | null;
+  featuredUntil?: Date | null;
   descriptions: string | null;
   jobLevel: JobLevel | null;
   jobType: JobType | null;
@@ -138,6 +144,11 @@ export interface AssignedUserInfo {
 }
 
 export interface JobDetail extends JobListItem {
+  /** Admin-only moderation context returned by GET /admin/jobs/:id. */
+  adminInfo?: {
+    companyStatus: 'active' | 'banned' | 'removed' | null;
+    postedByUser: AssignedUserInfo | null;
+  };
   /** Thông tin người phụ trách tin tuyển dụng (nếu có). */
   assignedToUser?: AssignedUserInfo | null;
   description: string;

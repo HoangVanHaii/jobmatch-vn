@@ -103,6 +103,12 @@ export interface JobListItem {
    */
   companyName: string | null;
   companyLogoUrl: string | null;
+  /** Chỉ được populate bởi endpoint admin. */
+  companyStatus?: 'active' | 'banned' | 'removed' | null;
+  posterName?: string | null;
+  posterEmail?: string | null;
+  featured?: boolean | null;
+  featuredUntil?: Date | null;
   descriptions: string | null;
   jobLevel: JobLevel | null;
   jobType: JobType | null;
@@ -194,6 +200,11 @@ export interface JobDetailPayload extends Job {
     logoUrl: string | null;
     slug: string | null;
   } | null;
+  /** Thông tin quản trị chỉ có trong GET /admin/jobs/:id. */
+  adminInfo?: {
+    companyStatus: 'active' | 'banned' | 'removed' | null;
+    postedByUser: AssignedUserInfo | null;
+  };
   /** Rating trung bình (1-5). */
   ratingAvg?: number | null;
   /** Tổng số lượt rating. */

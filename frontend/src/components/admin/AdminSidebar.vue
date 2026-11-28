@@ -45,6 +45,9 @@ import {
   PanelLeftOpen,
   LogOut,
   X,
+  CalendarClock,
+  FileStack,
+  Bot,
 } from 'lucide-vue-next';
 
 interface MenuItem {
@@ -201,6 +204,14 @@ const groups: MenuGroup[] = [
         activeOn: ['/admin/jobs'],
       },
       {
+        // Danh sách ứng tuyển toàn sàn — xem applications theo job/status/thời gian.
+        // API: GET /admin/applications — TODO: cần tạo endpoint này.
+        label: 'Ứng tuyển',
+        icon: FileStack,
+        to: '/admin/applications',
+        activeOn: ['/admin/applications'],
+      },
+      {
         label: 'Công ty',
         icon: Building,
         to: '/admin/companies',
@@ -249,6 +260,22 @@ const groups: MenuGroup[] = [
     title: 'Hệ thống',
     items: [
       {
+        label: 'Phỏng vấn',
+        icon: CalendarClock,
+        to: '/admin/interviews',
+        activeOn: ['/admin/interviews'],
+        // TODO: Xem toàn bộ lịch phỏng vấn trên sàn — Table: interviews (scheduledAt, status, type)
+      },
+      {
+        label: 'AI Scan',
+        icon: Bot,
+        to: '/admin/ai-scan',
+        activeOn: ['/admin/ai-scan'],
+        // TODO: Review job bị AI flag (status = 'ai_flagged') — cần endpoint GET /admin/jobs?status=ai_flagged
+        badge: 'count',
+        badgeTone: 'yellow',
+      },
+      {
         label: 'Gửi thông báo',
         icon: Megaphone,
         to: '/admin/notifications',
@@ -280,6 +307,7 @@ const groups: MenuGroup[] = [
 /** Lấy count tương ứng cho badge — map theo `to` để không phụ thuộc label. */
 const badgeCount = (item: MenuItem): number => {
   if (item.to === '/admin/reports') return props.reportsCount ?? 0;
+  if (item.to === '/admin/ai-scan') return props.pendingJobsCount ?? 0; // dùng tạm pendingJobsCount cho AI flag
   return 0;
 };
 

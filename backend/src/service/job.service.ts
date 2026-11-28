@@ -20,6 +20,10 @@ import { searchSimilarJobs, SemanticSearchResult } from '../lib/llm/jobEmbedding
 import { usageLogService } from './usageLog.service';
 import { jobFeedbackService } from './jobFeedback.service';
 import { tryCatch } from 'bullmq';
+import { alias } from 'drizzle-orm/pg-core';
+
+const adminJobPoster = alias(users, 'admin_job_poster');
+const adminJobPosterProfile = alias(userProfiles, 'admin_job_poster_profile');
 
 /**
  * Build prefix-matching `to_tsquery` từ keyword người dùng nhập.
@@ -248,9 +252,8 @@ export const jobService = {
   ): Promise<{ data: JobListItem[]; total: number }> => {
     const conditions = [];
     // Logic filter status tuỳ ngữ cảnh:
-    //  - Public `/jobs` (candidate, no companyId) mặc định chỉ trả status='live'
-    //    để ứng viên không thấy job draft/ai_flagged/closed. Nếu caller truyền
-    //    `filters.status` thì ghi đè bằng `inArray(...)` (multi-status).
+    //  - Public `/jobs` (candidate, no companyId) chỉ trả status='live';
+    //    không cho phép query string mở rộng sang job chưa công khai.
     //  - Employer `/jobs/company` (có companyId) KHÔNG filter status mặc định —
     //    employer cần thấy mọi trạng thái trong pipeline moderation. Nếu
     //    caller truyền `filters.status` thì AND thêm (xem block dưới).
@@ -268,9 +271,8 @@ export const jobService = {
           )!,
         );
       }
-    } else if (filters.status && filters.status.length > 0) {
-      conditions.push(inArray(jobs.status, filters.status));
     } else {
+      conditions.push(eq(companies.status, 'active'));
       conditions.push(eq(jobs.status, 'live'));
     }
     if (filters.search) {
@@ -404,7 +406,11 @@ export const jobService = {
         .limit(filters.limit)
         .offset((filters.page - 1) * filters.limit),
 
-      db.select({ total: sql<number>`count(*)::int` }).from(jobs).where(and(...conditions)),
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(jobs)
+        .leftJoin(companies, eq(jobs.companyId, companies.id))
+        .where(and(...conditions)),
     ]);
     return { data, total } as { data: JobListItem[]; total: number };
   },
@@ -418,7 +424,8 @@ export const jobService = {
     const rows = await db
       .selectDistinct({ industry: jobs.industry })
       .from(jobs)
-      .where(and(eq(jobs.status, 'live'), sql`${jobs.industry} IS NOT NULL`, sql`${jobs.industry} <> ''`))
+      .leftJoin(companies, eq(jobs.companyId, companies.id))
+      .where(and(eq(jobs.status, 'live'), eq(companies.status, 'active'), sql`${jobs.industry} IS NOT NULL`, sql`${jobs.industry} <> ''`))
       .orderBy(jobs.industry);
     return rows.map((r) => r.industry).filter((s): s is string => Boolean(s));
   },
@@ -438,7 +445,8 @@ export const jobService = {
     const rows = await db
       .selectDistinct({ city: sql<string>`${jobs.location}->>'city'` })
       .from(jobs)
-      .where(and(eq(jobs.status, 'live'), sql`${jobs.location}->>'city' IS NOT NULL`, sql`${jobs.location}->>'city' <> ''`));
+      .leftJoin(companies, eq(jobs.companyId, companies.id))
+      .where(and(eq(jobs.status, 'live'), eq(companies.status, 'active'), sql`${jobs.location}->>'city' IS NOT NULL`, sql`${jobs.location}->>'city' <> ''`));
     const set = new Set<string>();
     for (const r of rows) {
       const raw = r.city;
@@ -485,7 +493,7 @@ export const jobService = {
   },
 
   /**
-   * Lấy min/max salary thực tế (VND) trên toàn bộ job `live` — dùng để set
+   * Lấy min/max salary thực tế (VND) trên toàn bộ job `live` của công ty active — dùng để set
    * bounds cho Salary range slider ở JobSearchView. Dùng `LEAST/GREATEST` để
    * bound chính xác trong trường hợp data cũ có `salary_min > salary_max`
    * (employer set ngược). Aggregate nhẹ — partial index `idx_jobs_salary_range`
@@ -497,12 +505,14 @@ export const jobService = {
   listSalaryRange: async (): Promise<{ min: number; max: number }> => {
     const result = await db.execute<{ min: string | null; max: string | null }>(sql`
       SELECT
-        MIN(LEAST(salary_min, salary_max))::text  AS min,
-        MAX(GREATEST(salary_min, salary_max))::text AS max
-      FROM jobs
-      WHERE status = 'live'
-        AND salary_min IS NOT NULL
-        AND salary_max IS NOT NULL
+        MIN(LEAST(j.salary_min, j.salary_max))::text  AS min,
+        MAX(GREATEST(j.salary_min, j.salary_max))::text AS max
+      FROM jobs j
+      INNER JOIN companies c ON c.id = j.company_id
+      WHERE j.status = 'live'
+        AND c.status = 'active'
+        AND j.salary_min IS NOT NULL
+        AND j.salary_max IS NOT NULL
     `);
     const row = result.rows[0];
     return {
@@ -511,12 +521,27 @@ export const jobService = {
     };
   },
 
-  getById: async (id: string): Promise<JobDetailPayload> => {
-    const [row] = await db
-      .update(jobs)
-      .set({ viewsCount: sql`${jobs.viewsCount} + 1` })
-      .where(eq(jobs.id, id))
-      .returning();
+  getById: async (
+    id: string,
+    options: { trackView?: boolean; includeAdminInfo?: boolean } = {},
+  ): Promise<JobDetailPayload> => {
+    if (!options.includeAdminInfo) {
+      const [visibleJob] = await db
+        .select({ id: jobs.id })
+        .from(jobs)
+        .innerJoin(companies, eq(jobs.companyId, companies.id))
+        .where(and(eq(jobs.id, id), eq(jobs.status, 'live'), eq(companies.status, 'active')))
+        .limit(1);
+      if (!visibleJob) throw new AppError(404, 'NOT_FOUND', 'Job not found');
+    }
+
+    const row = options.trackView === false
+      ? await db.query.jobs.findFirst({ where: eq(jobs.id, id) })
+      : (await db
+        .update(jobs)
+        .set({ viewsCount: sql`${jobs.viewsCount} + 1` })
+        .where(eq(jobs.id, id))
+        .returning())[0];
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Job not found');
 
     const [{ data: feedbacks, stats }, { prevJob, nextJob }, [company]] = await Promise.all([
@@ -552,6 +577,32 @@ export const jobService = {
       if (u) assignedToUser = u;
     }
 
+    let adminInfo: JobDetailPayload['adminInfo'];
+    if (options.includeAdminInfo) {
+      const [[companyStatus], [postedByUser]] = await Promise.all([
+        db
+          .select({ status: companies.status })
+          .from(companies)
+          .where(eq(companies.id, row.companyId))
+          .limit(1),
+        db
+          .select({
+            id: users.id,
+            email: users.email,
+            fullName: userProfiles.fullName,
+            avatarUrl: userProfiles.avatarUrl,
+          })
+          .from(users)
+          .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
+          .where(eq(users.id, row.postedBy))
+          .limit(1),
+      ]);
+      adminInfo = {
+        companyStatus: companyStatus?.status ?? null,
+        postedByUser: postedByUser ?? null,
+      };
+    }
+
     return {
       ...row,
       companyName: company?.name ?? null,
@@ -561,6 +612,7 @@ export const jobService = {
       ratingAvg: stats.average,
       ratingCount: stats.count,
       assignedToUser,
+      adminInfo,
       feedbacks,
       feedbackStats: stats,
       prevJob,
@@ -582,10 +634,18 @@ export const jobService = {
       ? or(eq(jobs.slug, slug), eq(jobs.id, slug))
       : eq(jobs.slug, slug);
 
+    const [visibleJob] = await db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .innerJoin(companies, eq(jobs.companyId, companies.id))
+      .where(and(condition, eq(jobs.status, 'live'), eq(companies.status, 'active')))
+      .limit(1);
+    if (!visibleJob) throw new AppError(404, 'NOT_FOUND', 'Job not found');
+
     const [row] = await db
       .update(jobs)
       .set({ viewsCount: sql`${jobs.viewsCount} + 1` })
-      .where(condition)
+      .where(eq(jobs.id, visibleJob.id))
       .returning();
     if (!row) throw new AppError(404, 'NOT_FOUND', 'Job not found');
 
@@ -661,6 +721,7 @@ export const jobService = {
       : sql`true`;  // empty → match all
     const conditions = [
       eq(jobs.status, 'live'),
+      eq(companies.status, 'active'),
       sql`${jobs.searchTsv} @@ ${tsq}`,
     ];
 
@@ -719,6 +780,7 @@ export const jobService = {
       db
         .select({ total: sql<number>`count(*)::int` })
         .from(jobs)
+        .leftJoin(companies, eq(jobs.companyId, companies.id))
         .where(and(...conditions)),
     ]);
 
@@ -1330,8 +1392,16 @@ generateDraft: async (
         companyId: jobs.companyId,
         companyName: companies.name,
         companyLogoUrl: companies.logoUrl,
+        companyStatus: companies.status,
+        postedBy: jobs.postedBy,
+        assignedTo: jobs.assignedTo,
+        posterName: adminJobPosterProfile.fullName,
+        posterEmail: adminJobPoster.email,
+        descriptions: jobs.description,
         jobLevel: jobs.jobLevel,
         jobType: jobs.jobType,
+        experienceYearsMin: jobs.experienceYearsMin,
+        experienceYearsMax: jobs.experienceYearsMax,
         industry: jobs.industry,
         salaryMin: jobs.salaryMin,
         salaryMax: jobs.salaryMax,
@@ -1346,6 +1416,8 @@ generateDraft: async (
         publishedAt: jobs.publishedAt,
         createdAt: jobs.createdAt,
         hiringStatus: jobs.hiringStatus,
+        featured: jobs.featured,
+        featuredUntil: jobs.featuredUntil,
         ratingAvg: sql<number | null>`(
           SELECT AVG(rating)::float8
           FROM job_feedbacks
@@ -1359,6 +1431,8 @@ generateDraft: async (
       })
       .from(jobs)
       .leftJoin(companies, eq(jobs.companyId, companies.id))
+      .leftJoin(adminJobPoster, eq(jobs.postedBy, adminJobPoster.id))
+      .leftJoin(adminJobPosterProfile, eq(adminJobPoster.id, adminJobPosterProfile.userId))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
       .orderBy(sortClause, desc(jobs.createdAt))
       .limit(filters.limit)
@@ -1405,7 +1479,21 @@ generateDraft: async (
    * (kể cả live → closed để đóng job ngay).
    */
   changeStatusAdmin: async (jobId: string, status: JobStatus): Promise<void> => {
-    await db.update(jobs).set({ status, updatedAt: new Date() }).where(eq(jobs.id, jobId));
+    const [existing] = await db
+      .select({ status: jobs.status })
+      .from(jobs)
+      .where(eq(jobs.id, jobId))
+      .limit(1);
+    if (!existing) throw new AppError(404, 'NOT_FOUND', 'Job not found');
+
+    await db
+      .update(jobs)
+      .set({
+        status,
+        updatedAt: new Date(),
+        ...(status === 'live' && existing.status !== 'live' ? { publishedAt: new Date() } : {}),
+      })
+      .where(eq(jobs.id, jobId));
   },
 
   /**

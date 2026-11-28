@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { authService } from "../../service/auth.service";
+import { AppError } from "../../middleware/errorHandler";
 
 export const adminUserController = {
   listUsers: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -12,8 +13,15 @@ export const adminUserController = {
       const role = (req.query.role as string | undefined) || undefined;
       const status = (req.query.status as string | undefined) || undefined;
       const sort = (req.query.sort as 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'recently-active' | 'email' | undefined) || 'newest';
+      const createdWithinParam = req.query.createdWithin as string | undefined;
+      if (createdWithinParam && !['today', '7d', '30d'].includes(createdWithinParam)) {
+        throw new AppError(400, 'INVALID_DATE_FILTER', 'Khoảng thời gian lọc không hợp lệ');
+      }
+      const createdWithin = createdWithinParam === 'today' || createdWithinParam === '7d' || createdWithinParam === '30d'
+        ? createdWithinParam
+        : undefined;
 
-      const { data, total } = await authService.listUsers({ offset, limit, q, role, status, sort });
+      const { data, total } = await authService.listUsers({ offset, limit, q, role, status, sort, createdWithin });
       res.status(200).json({
         data,
         pagination: { page, limit, total },

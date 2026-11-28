@@ -12,7 +12,13 @@
 import type { companies } from '../db/schema/companies';
 
 /** Model Company (1 dòng trong bảng companies) — derive từ Drizzle schema */
-export type Company = typeof companies.$inferSelect;
+export type Company = typeof companies.$inferSelect & { email?: string | null };
+
+/** Additional fields returned for the admin company directory. */
+export interface CompanyListItem extends Company {
+  jobCount?: number;
+  liveJobCount?: number;
+}
 
 /** Lifecycle status: active | banned | removed — derive từ Drizzle enum */
 export type CompanyStatus = typeof companies.status.enumValues[number];
@@ -68,6 +74,14 @@ export interface ListCompaniesQuery {
   limit: number;
 }
 
+/** Global status counts and filter facets for the admin company directory. */
+export interface CompanyAdminSummary {
+  total: number;
+  byStatus: Record<CompanyStatus, number>;
+  industries: string[];
+  sizeRanges: string[];
+}
+
 /**
  * Params /companies/:id và /companies/:id/status.
  */
@@ -79,7 +93,7 @@ export interface CompanyIdParam {
  * Response của GET /companies (list + phân trang).
  */
 export interface ListCompaniesResponse {
-  items: Company[];
+  items: CompanyListItem[];
   total: number;
   page: number;
   limit: number;

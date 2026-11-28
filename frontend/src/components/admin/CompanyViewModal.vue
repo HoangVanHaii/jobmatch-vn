@@ -10,7 +10,7 @@ import CompanyStatusBadge from './CompanyStatusBadge.vue';
 import type { Company } from '@/types/company';
 import { formatDate } from '@/utils/format';
 import {
-  MapPin, Globe, Calendar, Users, Briefcase,
+  MapPin, Globe, Calendar, Users, Briefcase, Mail,
   AlignLeft, Award, Sparkles, Building2, Facebook,
 } from 'lucide-vue-next';
 
@@ -32,8 +32,8 @@ function companyInitials(name: string): string {
 
 function companyGradient(name: string): string {
   const palette: [string, string][] = [
-    ['#14b8a6', '#0d9488'], ['#3b82f6', '#2563eb'], ['#8b5cf6', '#7c3aed'],
-    ['#f59e0b', '#d97706'], ['#06b6d4', '#0891b2'], ['#10b981', '#059669'],
+    ['#192a56', '#2563eb'], ['#1e3a8a', '#3b82f6'], ['#1d4ed8', '#60a5fa'],
+    ['#334155', '#2563eb'],
   ];
   let hash = 0;
   for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
@@ -102,6 +102,10 @@ const social = computed(() => {
                 <Users class="h-4 w-4 text-gray-400 shrink-0" />
                 {{ company.sizeRange }} nhân viên
               </span>
+              <span v-if="company.jobCount !== undefined" class="flex items-center gap-1.5">
+                <Briefcase class="h-4 w-4 text-gray-400 shrink-0" />
+                {{ company.liveJobCount ?? 0 }} / {{ company.jobCount }} tin đang tuyển
+              </span>
               <span class="flex items-center gap-1.5">
                 <Calendar class="h-4 w-4 text-gray-400 shrink-0" />
                 Tham gia: {{ formatDate(company.createdAt) }}
@@ -113,7 +117,7 @@ const social = computed(() => {
         <!-- 2. Giới thiệu -->
         <div v-if="company.description" class="rounded-xl bg-gray-50 p-4">
           <div class="flex items-center gap-2 mb-2">
-            <AlignLeft class="h-4 w-4 text-teal-600" />
+            <AlignLeft class="h-4 w-4 text-blue-600" />
             <h3 class="font-semibold text-gray-900">Giới thiệu</h3>
           </div>
           <p class="text-sm text-gray-600 whitespace-pre-wrap leading-relaxed">{{ company.description }}</p>
@@ -123,9 +127,15 @@ const social = computed(() => {
         <div>
           <h3 class="font-semibold text-gray-900 mb-3">Liên hệ & Mạng xã hội</h3>
           <div class="space-y-2 text-sm text-gray-600">
+            <div v-if="company.email" class="flex items-center gap-2">
+              <Mail class="h-4 w-4 shrink-0 text-gray-400" />
+              <a :href="`mailto:${company.email}`" class="truncate hover:text-blue-600 hover:underline">
+                {{ company.email }}
+              </a>
+            </div>
             <div v-if="company.website" class="flex items-center gap-2">
               <Globe class="h-4 w-4 shrink-0 text-gray-400" />
-              <a :href="company.website" target="_blank" class="truncate hover:text-teal-600 hover:underline">
+              <a :href="company.website" target="_blank" rel="noopener noreferrer" class="truncate hover:text-blue-600 hover:underline">
                 {{ company.website }}
               </a>
             </div>
@@ -147,7 +157,7 @@ const social = computed(() => {
         <!-- 4. Thông tin thêm (Metadata) -->
         <div v-if="establishedYear || benefits.length > 0" class="border-t border-gray-100 pt-5">
           <h3 class="font-semibold text-gray-900 mb-3 flex items-center gap-2">
-            <Sparkles class="h-4 w-4 text-teal-600" />
+            <Sparkles class="h-4 w-4 text-blue-600" />
             Thông tin thêm
           </h3>
           <div v-if="establishedYear" class="flex items-center gap-2 text-sm text-gray-600 mb-3">

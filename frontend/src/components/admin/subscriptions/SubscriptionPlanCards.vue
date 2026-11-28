@@ -54,9 +54,9 @@ const planStatsMap = computed(() => {
   for (const s of props.subs) {
     const cur = map.get(s.planId) ?? { active: 0, total: 0, revenue: 0 };
     cur.total += 1;
+    cur.revenue += Number(s.paidAmountVnd ?? 0);
     if (s.status === 'active') {
       cur.active += 1;
-      cur.revenue += Number(s.priceVnd);
     }
     map.set(s.planId, cur);
   }

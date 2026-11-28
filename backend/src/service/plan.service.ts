@@ -198,6 +198,7 @@ export const planService = {
         id: plans.id,
         code: plans.code,
         name: plans.name,
+        description: plans.description,
         priceVnd: plans.priceVnd,
         durationDays: plans.durationDays,
         features: plans.features,

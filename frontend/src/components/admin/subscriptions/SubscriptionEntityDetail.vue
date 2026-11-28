@@ -46,9 +46,7 @@ const entityStats = computed(() => {
   };
   for (const row of props.entitySubs) {
     if (row.status in s) s[row.status as SubscriptionStatus] += 1;
-    if (row.status !== 'pending' && row.status !== 'cancelled') {
-      s.totalRevenue += Number(row.priceVnd);
-    }
+    s.totalRevenue += Number(row.paidAmountVnd ?? 0);
   }
   return s;
 });
@@ -63,11 +61,11 @@ const entityChartCategories = computed(() =>
 const entityChartSeries = computed(() => {
   const buckets = Array<number>(ENTITY_MONTHS).fill(0);
   for (const s of props.entitySubs) {
-    if (s.status === 'pending' || s.status === 'cancelled') continue;
-    const idx = ENTITY_MONTHS - 1 - dayjs().diff(dayjs(s.startedAt), 'month');
-    if (idx >= 0 && idx < ENTITY_MONTHS) buckets[idx] += Number(s.priceVnd);
+    if (!s.paidAt) continue;
+    const idx = ENTITY_MONTHS - 1 - dayjs().diff(dayjs(s.paidAt), 'month');
+    if (idx >= 0 && idx < ENTITY_MONTHS) buckets[idx] += Number(s.paidAmountVnd ?? 0);
   }
-  return [{ name: 'Giá trị đăng ký', data: buckets }];
+  return [{ name: 'Doanh thu thực nhận', data: buckets }];
 });
 
 const entityChartOptions = computed(() => ({

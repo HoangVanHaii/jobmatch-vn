@@ -95,6 +95,9 @@ function goToPage(p: number) {
         </button>
       </div>
     </div>
+    <p class="mt-2 text-[11px] text-amber-700">
+      Cờ autoRenew hiện chỉ được lưu trong dữ liệu subscription; hệ thống chưa tự động thu tiền hoặc gia hạn.
+    </p>
 
     <!-- Bảng dữ liệu Subscription (Kèm cột Tự gia hạn + Thao tác Gia hạn / Huỷ) -->
     <div class="relative overflow-x-auto mt-4">
@@ -113,7 +116,7 @@ function goToPage(p: number) {
             <th class="py-3 pr-4 font-semibold">Giá trị</th>
             <th class="py-3 pr-4 font-semibold">Thời hạn</th>
             <th class="py-3 pr-4 font-semibold">Trạng thái</th>
-            <th class="py-3 pr-4 text-center font-semibold">Tự gia hạn</th>
+            <th class="py-3 pr-4 text-center font-semibold">Cờ tự gia hạn</th>
             <th class="py-3 text-right font-semibold">Thao tác</th>
           </tr>
         </thead>
@@ -185,7 +188,7 @@ function goToPage(p: number) {
             <!-- Giá trị + Chu kỳ -->
             <td class="whitespace-nowrap py-3.5 pr-4">
               <span class="block font-semibold tabular-nums text-[#17243a]">
-                {{ priceOrFree(row.priceVnd) }}
+                {{ priceOrFree(row.paidAmountVnd ?? row.priceVnd) }}
               </span>
               <span class="text-[11px] text-[#8298b8]">
                 {{ cycleText(row.planDurationDays) }}
@@ -223,7 +226,7 @@ function goToPage(p: number) {
                 :disabled="togglingId === row.id || row.status !== 'active'"
                 class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                 :class="row.autoRenew ? 'bg-[#2a78d6]' : 'bg-gray-200'"
-                :title="row.status !== 'active' ? 'Chỉ bật được khi gói đang chạy' : row.autoRenew ? 'Tắt tự động gia hạn' : 'Bật tự động gia hạn'"
+                :title="row.status !== 'active' ? 'Chỉ bật được khi gói đang chạy' : 'Chỉ đổi cờ autoRenew; chưa tự động thu tiền/gia hạn'"
                 @click="emit('toggle-auto-renew', row)"
               >
                 <span

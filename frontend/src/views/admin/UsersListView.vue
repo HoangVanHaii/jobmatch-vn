@@ -2,16 +2,9 @@
 /**
  * UsersListView — master user directory cho admin (/admin/users).
  *
- * Layout (horizontal card list — KHÁC với AllJobsView card grid 2 cột):
- *   1. Hero header: gradient indigo + title + 3 stats (Tổng / Đang hoạt động / Cần chú ý)
- *      + Refresh + Export CSV
- *   2. Status filter pills: 5 pills (Tất cả + 4 statuses), click filter
- *   3. Toolbar: search + 3 filters (Role / Ngày tham gia / Sắp xếp) + Xoá bộ lọc
- *   4. User cards list: 1 cột full-width. Mỗi card có avatar (gradient từ email),
- *      name + email + meta trái, role + status badge giữa, action menu phải
- *   5. Pagination
+ * Layout: dashboard-style header, filter panel, user list and pagination.
  *
- * Theme: indigo (khác Jobs = emerald) để phân biệt 2 trang.
+ * Accent: dashboard navy/blue with semantic role and status colors.
  */
 import { onMounted, ref, computed, watch } from 'vue';
 import { storeToRefs } from 'pinia';
@@ -26,8 +19,8 @@ import UserViewModal from '@components/admin/UserViewModal.vue';
 import UserEditModal from '@components/admin/UserEditModal.vue';
 import ConfirmModal from '@components/common/ConfirmModal.vue';
 import {
-  Search, Inbox, RefreshCw, ChevronDown, X, Users, Download, Loader2,
-  Sparkles, Mail, Activity, UserCheck,
+  Search, Inbox, RefreshCw, ChevronDown, X, Download, Loader2,
+  Mail, Activity, UserCheck,
 } from 'lucide-vue-next';
 import {
   formatDate, relativeTime, initialsFromName, roleLabel, userStatusLabel,
@@ -73,21 +66,10 @@ watch(() => filters.value.q, (newQ) => {
 });
 
 /* ============================================================================
- * Date range filter (client-side, vì BE chưa hỗ trợ)
+ * Date range filter (server-side để pagination và tổng số khớp bộ lọc)
  * ==========================================================================*/
 type DateRange = 'all' | 'today' | '7d' | '30d';
-const dateRange = ref<DateRange>('all');
-
-function inDateRange(iso: string | Date | null | undefined, range: DateRange): boolean {
-  if (range === 'all') return true;
-  if (!iso) return false;
-  const d = iso instanceof Date ? iso : new Date(iso);
-  if (isNaN(d.getTime())) return false;
-  const now = Date.now();
-  const days = range === 'today' ? 1 : range === '7d' ? 7 : 30;
-  const cutoff = now - days * 24 * 60 * 60 * 1000;
-  return d.getTime() >= cutoff;
-}
+const dateRange = computed<DateRange>(() => filters.value.createdWithin);
 
 /* ============================================================================
  * Toolbar dropdowns
@@ -122,7 +104,7 @@ function selectRole(value: string): void {
   closeDropdowns();
 }
 function selectDate(value: DateRange): void {
-  dateRange.value = value;
+  store.setFilter('createdWithin', value);
   closeDropdowns();
 }
 function selectSort(value: string): void {
@@ -158,18 +140,14 @@ const statusTabCount = (status: UserStatus | 'all'): number => {
  * Card visual helpers
  * ==========================================================================*/
 
-/** Hash email → gradient color (khác Jobs dùng company name). 8 tone hài hoà. */
+/** Keep user avatars within the dashboard's navy and blue palette. */
 function userGradient(email: string | null | undefined): string {
-  if (!email) return 'linear-gradient(135deg, #94a3b8 0%, #64748b 100%)';
+  if (!email) return 'linear-gradient(135deg, #192a56 0%, #2563eb 100%)';
   const palette: [string, string][] = [
-    ['#6366f1', '#4f46e5'], // indigo
-    ['#3b82f6', '#2563eb'], // blue
-    ['#8b5cf6', '#7c3aed'], // violet
-    ['#ec4899', '#db2777'], // pink
-    ['#f59e0b', '#d97706'], // amber
-    ['#06b6d4', '#0891b2'], // cyan
-    ['#10b981', '#059669'], // emerald
-    ['#f43f5e', '#e11d48'], // rose
+    ['#192a56', '#2563eb'],
+    ['#1e3a8a', '#3b82f6'],
+    ['#1d4ed8', '#60a5fa'],
+    ['#334155', '#2563eb'],
   ];
   let hash = 0;
   for (let i = 0; i < email.length; i++) {
@@ -190,21 +168,10 @@ function statusDotColor(status: UserStatus | 'all'): string {
   }
 }
 
-/** Summary stats cho hero header (toàn cục, không phụ thuộc filter/page). */
-const summary = computed(() => ({
-  total: safeCounts.value.total,
-  active: safeCounts.value.byStatus.active,
-  /** "Cần chú ý" = suspended + banned — admin cần xử lý. */
-  needsAttention: safeCounts.value.byStatus.suspended + safeCounts.value.byStatus.banned,
-}));
-
 /* ============================================================================
- * Display data — apply client-side date filter on top of server-filtered page.
+ * The server applies all filters before pagination.
  * ==========================================================================*/
-const displayedUsers = computed(() => {
-  if (dateRange.value === 'all') return paged.value;
-  return paged.value.filter(u => inDateRange(u.createdAt, dateRange.value));
-});
+const displayedUsers = computed(() => paged.value);
 
 /* ============================================================================
  * Action menu + status change
@@ -242,6 +209,7 @@ async function exportToExcel(): Promise<void> {
       role: filters.value.role !== 'all' ? filters.value.role : undefined,
       status: filters.value.status !== 'all' ? filters.value.status : undefined,
       sort: filters.value.sort,
+      createdWithin: filters.value.createdWithin !== 'all' ? filters.value.createdWithin : undefined,
     });
     downloadCSV(res.data);
     toast.success(`Đã xuất ${res.data.length} người dùng ra file CSV`);
@@ -258,14 +226,15 @@ function downloadCSV(users: User[]): void {
     toast.info('Không có dữ liệu để xuất');
     return;
   }
-  const headers = ['Email', 'Họ tên', 'Vai trò', 'Trạng thái', 'Ngày tham gia', 'Hoạt động gần nhất'];
+  const headers = ['Email', 'Họ tên', 'Vai trò', 'Trạng thái', 'Email xác thực', 'Ngày tham gia', 'Đăng nhập gần nhất'];
   const rows = users.map((u) => [
     u.email,
     u.fullName ?? '',
     roleLabel(u.role as UserRole),
     userStatusLabel(u.status),
+    u.emailVerifiedAt ? 'Đã xác thực' : 'Chưa xác thực',
     formatDate(u.createdAt),
-    relativeTime(u.updatedAt),
+    u.lastLoginAt ? relativeTime(u.lastLoginAt) : 'Chưa đăng nhập',
   ]);
   const escape = (val: string): string => {
     if (/[",\n\r]/.test(val)) {
@@ -342,7 +311,6 @@ function closeConfirm(): void { pendingAction.value = null; }
  * ==========================================================================*/
 function clearAllFilters(): void {
   store.resetFilters();
-  dateRange.value = 'all';
   searchInput.value = '';
 }
 
@@ -350,101 +318,60 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
 </script>
 
 <template>
-  <div class="font-poppins min-h-screen px-4 py-6 sm:px-6 sm:py-8 lg:px-8" style="background-color: var(--admin-page-bg);">
+  <div class="min-h-screen bg-[#f4f6fb] font-sans text-[#1e293b]">
     <div v-if="openDropdown" class="fixed inset-0 z-10" @click="closeDropdowns" />
 
-    <div class="mx-auto max-w-7xl space-y-6">
-      <!-- ===== 1. HERO HEADER ===== -->
-      <div
-        class="relative overflow-hidden rounded-2xl border p-6 sm:p-8"
-        style="background: linear-gradient(135deg, #eef2ff 0%, #ffffff 60%, #ffffff 100%); border-color: var(--admin-border-subtle); box-shadow: var(--admin-shadow-sm);"
-      >
-        <div
-          class="pointer-events-none absolute -right-12 -top-12 h-48 w-48 rounded-full opacity-40"
-          style="background: radial-gradient(circle, #6366f1 0%, transparent 70%);"
-        />
-
-        <div class="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div class="flex items-start gap-4">
-            <div
-              class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl shadow-lg shadow-indigo-500/25"
-              style="background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);"
-            >
-              <Users class="h-7 w-7 text-white" />
-            </div>
-            <div>
-              <div class="flex items-center gap-2">
-                <h1 class="text-2xl font-bold tracking-tight sm:text-3xl" style="color: var(--admin-text);">
-                  Tất cả người dùng
-                </h1>
-                <span class="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                  <Sparkles class="h-3 w-3" />
-                  User Directory
-                </span>
-              </div>
-              <p class="mt-1 text-sm" style="color: var(--admin-text-muted);">
-                Quản lý toàn bộ tài khoản — lọc, xuất CSV, thay đổi trạng thái.
-              </p>
-            </div>
-          </div>
-
-          <!-- Stats + actions -->
-          <div class="flex flex-wrap items-center gap-3 sm:gap-6">
-            <div class="flex items-baseline gap-1.5">
-              <span class="text-2xl font-bold tabular-nums" style="color: var(--admin-text);">{{ summary.total }}</span>
-              <span class="text-xs font-medium" style="color: var(--admin-text-muted);">Tổng</span>
-            </div>
-            <div class="hidden h-8 w-px bg-gray-200 sm:block" />
-            <div class="flex items-baseline gap-1.5">
-              <span class="text-2xl font-bold tabular-nums text-emerald-600">{{ summary.active }}</span>
-              <span class="text-xs font-medium" style="color: var(--admin-text-muted);">Đang hoạt động</span>
-            </div>
-            <div class="hidden h-8 w-px bg-gray-200 sm:block" />
-            <div class="flex items-baseline gap-1.5">
-              <span
-                class="text-2xl font-bold tabular-nums"
-                :class="summary.needsAttention > 0 ? 'text-amber-600' : ''"
-                :style="summary.needsAttention === 0 ? { color: 'var(--admin-text)' } : {}"
-              >{{ summary.needsAttention }}</span>
-              <span class="text-xs font-medium" style="color: var(--admin-text-muted);">Cần chú ý</span>
-            </div>
-            <div class="flex items-center gap-2">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium transition disabled:opacity-50"
-                style="border-color: var(--admin-border-subtle); background-color: var(--admin-surface); color: var(--admin-text);"
-                :disabled="loading"
-                @click="store.refetch()"
-              >
-                <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-                Làm mới
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                :disabled="exporting"
-                @click="exportToExcel"
-              >
-                <Loader2 v-if="exporting" class="h-3.5 w-3.5 animate-spin" />
-                <Download v-else class="h-3.5 w-3.5" />
-                {{ exporting ? 'Đang xuất...' : 'Xuất CSV' }}
-              </button>
-            </div>
-          </div>
-        </div>
+    <header class="relative z-20 flex items-center justify-between gap-4 border-b border-slate-100 bg-white px-5 py-4 shadow-[0_1px_6px_rgba(0,0,0,0.04)] sm:px-6">
+      <div class="min-w-0">
+        <h1 class="text-xl font-black leading-tight tracking-tight text-[#192a56]">
+          QUẢN LÝ NGƯỜI DÙNG
+        </h1>
+        <p class="mt-0.5 text-xs font-medium text-slate-500">
+          Danh sách tài khoản và trạng thái hoạt động trên JobMatch VN
+        </p>
       </div>
+      <div class="flex shrink-0 items-center gap-2.5">
+        <button
+          type="button"
+          title="Làm mới danh sách"
+          aria-label="Làm mới danh sách"
+          :disabled="loading"
+          class="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-blue-600 disabled:opacity-50"
+          @click="store.refetch()"
+        >
+          <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
+        </button>
+        <button
+          type="button"
+          :disabled="exporting"
+          class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#192a56] px-3 text-xs font-bold text-white transition hover:bg-blue-800 disabled:opacity-50"
+          @click="exportToExcel"
+        >
+          <Loader2 v-if="exporting" class="h-3.5 w-3.5 animate-spin" />
+          <Download v-else class="h-3.5 w-3.5" />
+          <span class="hidden sm:inline">{{ exporting ? 'Đang xuất...' : 'Xuất CSV' }}</span>
+        </button>
+      </div>
+    </header>
 
-      <!-- ===== 2. STATUS FILTER PILLS ===== -->
-      <div class="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-        <div class="flex items-center gap-2 pb-1 min-w-max sm:flex-wrap sm:min-w-0 sm:pb-0">
+    <main class="mx-auto w-full max-w-[1600px] space-y-5 p-4 sm:p-5 lg:p-6">
+      <section class="space-y-4 rounded-2xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(0,0,0,0.04)] sm:p-5">
+        <div>
+          <h2 class="text-base font-black tracking-tight text-slate-900">Tất cả tài khoản</h2>
+          <p class="mt-0.5 text-xs font-medium text-slate-500">Tìm kiếm, lọc và quản lý trạng thái người dùng</p>
+        </div>
+
+        <!-- Status filter pills -->
+        <div class="-mx-1 overflow-x-auto px-1">
+          <div class="flex min-w-max items-center gap-2 pb-1 sm:flex-wrap sm:min-w-0 sm:pb-0">
           <button
             v-for="t in statusTabs"
             :key="t.value"
             type="button"
-            class="group inline-flex items-center gap-2 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-sm font-medium transition"
+            class="group inline-flex items-center gap-2 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-bold transition"
             :class="filters.status === t.value
-              ? 'border-indigo-500 bg-indigo-500 text-white shadow-sm shadow-indigo-500/30'
-              : 'border-gray-200 bg-white text-gray-600 hover:border-indigo-300 hover:text-indigo-700 hover:bg-indigo-50/50'"
+              ? 'border-[#192a56] bg-[#192a56] text-white shadow-sm'
+              : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700'"
             @click="store.setFilter('status', t.value)"
           >
             <span
@@ -453,10 +380,10 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
             />
             <span>{{ t.label }}</span>
             <span
-              class="rounded-md px-1.5 py-0.5 text-xs tabular-nums"
+              class="rounded-lg px-1.5 py-0.5 text-[11px] tabular-nums"
               :class="filters.status === t.value
                 ? 'bg-white/20 text-white'
-                : 'bg-gray-100 text-gray-600 group-hover:bg-indigo-100 group-hover:text-indigo-700'"
+                : 'bg-white text-slate-600 group-hover:bg-blue-100 group-hover:text-blue-700'"
             >
               {{ statusTabCount(t.value) }}
             </span>
@@ -464,45 +391,42 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
         </div>
       </div>
 
-      <!-- ===== 3. TOOLBAR ===== -->
-      <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+      <!-- Search and filters -->
+      <div class="flex flex-col gap-3 border-t border-slate-100 pt-4 lg:flex-row lg:items-center lg:justify-between">
         <div class="flex flex-1 flex-col gap-2 sm:flex-row sm:items-center">
           <!-- Search -->
           <div class="relative sm:max-w-xs sm:flex-1">
-            <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2" style="color: var(--admin-text-subtle);" />
+            <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               v-model="searchInput"
               type="search"
               placeholder="Tìm kiếm theo tên hoặc email..."
-              class="w-full rounded-full border py-2 pl-9 pr-3 text-sm transition focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-              style="border-color: var(--admin-border-subtle); background-color: var(--admin-surface); color: var(--admin-text);"
+              class="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-700 placeholder:text-slate-400 transition focus:border-blue-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </div>
           <!-- Role filter -->
           <div class="relative">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-sm transition"
+              class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition"
               :class="filters.role !== 'all'
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                : 'border-gray-200 bg-white'"
-              style="color: var(--admin-text);"
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="toggleDropdown('role')"
             >
               {{ currentLabel('role') }}
-              <ChevronDown class="h-3.5 w-3.5" style="color: var(--admin-text-subtle);" />
+              <ChevronDown class="h-3.5 w-3.5 text-slate-400" />
             </button>
             <div
               v-if="openDropdown === 'role'"
-              class="absolute left-0 z-20 mt-1 w-44 rounded-lg border py-1 shadow-lg"
-              style="border-color: var(--admin-border-subtle); background-color: var(--admin-surface);"
+              class="absolute left-0 z-20 mt-1 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
             >
               <button
                 v-for="o in roleOptions"
                 :key="o.value"
                 type="button"
-                class="block w-full px-3 py-1.5 text-left text-sm transition hover:bg-indigo-50"
-                :class="filters.role === o.value ? 'font-medium text-indigo-700' : 'text-gray-700'"
+                class="block w-full px-3 py-1.5 text-left text-sm text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                :class="filters.role === o.value ? 'font-bold text-blue-700' : ''"
                 @click="selectRole(o.value)"
               >{{ o.label }}</button>
             </div>
@@ -511,27 +435,25 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
           <div class="relative">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-sm transition"
+              class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition"
               :class="dateRange !== 'all'
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                : 'border-gray-200 bg-white'"
-              style="color: var(--admin-text);"
+                ? 'border-blue-300 bg-blue-50 text-blue-700'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'"
               @click="toggleDropdown('date')"
             >
               {{ currentLabel('date') }}
-              <ChevronDown class="h-3.5 w-3.5" style="color: var(--admin-text-subtle);" />
+              <ChevronDown class="h-3.5 w-3.5 text-slate-400" />
             </button>
             <div
               v-if="openDropdown === 'date'"
-              class="absolute left-0 z-20 mt-1 w-44 rounded-lg border py-1 shadow-lg"
-              style="border-color: var(--admin-border-subtle); background-color: var(--admin-surface);"
+              class="absolute left-0 z-20 mt-1 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
             >
               <button
                 v-for="o in dateRangeOptions"
                 :key="o.value"
                 type="button"
-                class="block w-full px-3 py-1.5 text-left text-sm transition hover:bg-indigo-50"
-                :class="dateRange === o.value ? 'font-medium text-indigo-700' : 'text-gray-700'"
+                class="block w-full px-3 py-1.5 text-left text-sm text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                :class="dateRange === o.value ? 'font-bold text-blue-700' : ''"
                 @click="selectDate(o.value)"
               >{{ o.label }}</button>
             </div>
@@ -540,24 +462,22 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
           <div class="relative">
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3.5 py-2 text-sm transition hover:border-indigo-300"
-              style="color: var(--admin-text);"
+              class="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-blue-200 hover:bg-blue-50"
               @click="toggleDropdown('sort')"
             >
               {{ currentLabel('sort') }}
-              <ChevronDown class="h-3.5 w-3.5" style="color: var(--admin-text-subtle);" />
+              <ChevronDown class="h-3.5 w-3.5 text-slate-400" />
             </button>
             <div
               v-if="openDropdown === 'sort'"
-              class="absolute right-0 z-20 mt-1 w-44 rounded-lg border py-1 shadow-lg"
-              style="border-color: var(--admin-border-subtle); background-color: var(--admin-surface);"
+              class="absolute right-0 z-20 mt-1 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
             >
               <button
                 v-for="o in sortOptions"
                 :key="o.value"
                 type="button"
-                class="block w-full px-3 py-1.5 text-left text-sm transition hover:bg-indigo-50"
-                :class="filters.sort === o.value ? 'font-medium text-indigo-700' : 'text-gray-700'"
+                class="block w-full px-3 py-1.5 text-left text-sm text-slate-700 transition hover:bg-blue-50 hover:text-blue-700"
+                :class="filters.sort === o.value ? 'font-bold text-blue-700' : ''"
                 @click="selectSort(o.value)"
               >{{ o.label }}</button>
             </div>
@@ -565,7 +485,7 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
         </div>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-medium text-indigo-700 transition-all duration-150 hover:bg-indigo-50"
+          class="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-blue-700 transition-all duration-150 hover:bg-blue-50"
           :class="hasActiveFilter()
             ? 'opacity-100 pointer-events-auto'
             : 'pointer-events-none opacity-0 select-none'"
@@ -577,27 +497,27 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
           Xoá bộ lọc
         </button>
       </div>
+      </section>
 
-      <!-- ===== 4. USER CARDS LIST (1 cột, horizontal) ===== -->
+      <!-- ===== USER LIST ===== -->
       <!-- Loading skeleton -->
       <div v-if="loading && displayedUsers.length === 0" class="space-y-3">
         <div
           v-for="i in 6"
           :key="i"
-          class="rounded-2xl border bg-white p-4"
-          style="border-color: var(--admin-border-subtle);"
+          class="rounded-2xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(0,0,0,0.04)]"
         >
           <div class="flex items-center gap-4">
-            <div class="h-12 w-12 shrink-0 animate-pulse rounded-xl bg-gray-100 sm:h-14 sm:w-14" />
+            <div class="h-12 w-12 shrink-0 animate-pulse rounded-xl bg-slate-100 sm:h-14 sm:w-14" />
             <div class="flex-1 space-y-2">
-              <div class="h-4 w-44 animate-pulse rounded bg-gray-100" />
-              <div class="h-3 w-64 animate-pulse rounded bg-gray-100" />
+              <div class="h-4 w-44 animate-pulse rounded bg-slate-100" />
+              <div class="h-3 w-64 animate-pulse rounded bg-slate-100" />
             </div>
             <div class="hidden gap-2 sm:flex">
-              <div class="h-5 w-16 animate-pulse rounded-full bg-gray-100" />
-              <div class="h-5 w-20 animate-pulse rounded-full bg-gray-100" />
+              <div class="h-5 w-16 animate-pulse rounded-full bg-slate-100" />
+              <div class="h-5 w-20 animate-pulse rounded-full bg-slate-100" />
             </div>
-            <div class="h-7 w-7 animate-pulse rounded-full bg-gray-100" />
+            <div class="h-7 w-7 animate-pulse rounded-full bg-slate-100" />
           </div>
         </div>
       </div>
@@ -618,17 +538,16 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
       <!-- Empty -->
       <div
         v-else-if="isEmpty"
-        class="flex flex-col items-center justify-center gap-3 rounded-2xl border bg-white px-6 py-20 text-center"
-        style="border-color: var(--admin-border-subtle); border-style: dashed;"
+        class="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-200 bg-white px-6 py-20 text-center shadow-[0_2px_12px_rgba(0,0,0,0.04)]"
       >
-        <div class="flex h-14 w-14 items-center justify-center rounded-full bg-indigo-50">
-          <Inbox class="h-7 w-7 text-indigo-500" />
+        <div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-50">
+          <Inbox class="h-7 w-7 text-blue-600" />
         </div>
-        <p class="text-base font-semibold" style="color: var(--admin-text);">Không tìm thấy người dùng</p>
-        <p class="text-sm" style="color: var(--admin-text-muted);">Thử thay đổi bộ lọc hoặc từ khoá tìm kiếm.</p>
+        <p class="text-base font-bold text-slate-900">Không tìm thấy người dùng</p>
+        <p class="text-sm text-slate-500">Thử thay đổi bộ lọc hoặc từ khoá tìm kiếm.</p>
         <button
           type="button"
-          class="mt-2 inline-flex items-center gap-1.5 rounded-full border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 transition-all duration-150 hover:bg-indigo-100"
+          class="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm font-bold text-blue-700 transition hover:bg-blue-100"
           :class="hasActiveFilter()
             ? 'opacity-100 pointer-events-auto'
             : 'pointer-events-none opacity-0 select-none'"
@@ -646,8 +565,7 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
         <article
           v-for="u in displayedUsers"
           :key="u.id"
-          class="group relative flex items-center gap-3 rounded-2xl border bg-white p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-200 hover:shadow-lg hover:shadow-indigo-500/5 sm:gap-4 sm:p-5"
-          style="border-color: var(--admin-border-subtle);"
+          class="group relative flex items-center gap-3 rounded-2xl border border-slate-100 bg-white p-4 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md sm:gap-4 sm:p-5"
         >
           <!-- Avatar -->
           <div
@@ -659,21 +577,24 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
 
           <!-- User info (trái) -->
           <div class="min-w-0 flex-1">
-            <p class="truncate text-sm font-bold sm:text-base" style="color: var(--admin-text);">
+            <p class="truncate text-sm font-bold text-slate-900 sm:text-base">
               {{ u.fullName || u.email.split('@')[0] }}
             </p>
-            <p class="mt-0.5 flex items-center gap-1 truncate text-xs" style="color: var(--admin-text-muted);">
+            <p class="mt-0.5 flex items-center gap-1 truncate text-xs text-slate-500">
               <Mail class="h-3 w-3 shrink-0" />
               <span class="truncate">{{ u.email }}</span>
             </p>
-            <div class="mt-1.5 hidden items-center gap-3 text-[11px] sm:flex" style="color: var(--admin-text-subtle);">
+            <div class="mt-1.5 hidden items-center gap-3 text-[11px] text-slate-500 sm:flex">
               <span class="flex items-center gap-1">
                 <UserCheck class="h-3 w-3" />
                 Tham gia {{ formatDate(u.createdAt) }}
               </span>
               <span class="flex items-center gap-1">
                 <Activity class="h-3 w-3" />
-                {{ relativeTime(u.updatedAt) }}
+                {{ u.lastLoginAt ? relativeTime(u.lastLoginAt) : 'Chưa đăng nhập' }}
+              </span>
+              <span class="flex items-center gap-1">
+                {{ u.emailVerifiedAt ? 'Email đã xác thực' : 'Email chưa xác thực' }}
               </span>
             </div>
           </div>
@@ -696,11 +617,10 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
         </article>
       </div>
 
-      <!-- ===== 5. PAGINATION ===== -->
+      <!-- ===== PAGINATION ===== -->
       <div
         v-if="!loading && !error && total > 0"
-        class="rounded-2xl border bg-white px-2 py-1"
-        style="border-color: var(--admin-border-subtle);"
+        class="rounded-2xl border border-slate-100 bg-white px-2 py-1 shadow-[0_2px_12px_rgba(0,0,0,0.04)]"
       >
         <AdminPagination
           :page="page"
@@ -709,7 +629,7 @@ const isEmpty = computed(() => !loading.value && displayedUsers.value.length ===
           @update:page="store.goToPage($event)"
         />
       </div>
-    </div>
+      </main>
 
     <!-- Confirm modal -->
     <ConfirmModal

@@ -10,7 +10,7 @@
  */
 import { http } from './http';
 
-import type { Company, CompanyStatus } from '@/types/company';
+import type { Company, CompanyAdminSummary, CompanyStatus } from '@/types/company';
 
 
 
@@ -72,6 +72,12 @@ export const adminCompanyApi = {
       };
     }
     return { data: [], pagination: { page: 1, limit: 20, total: 0 } };
+  },
+
+  /** GET /api/v1/companies/admin-summary — status counts and filter options. */
+  adminSummary: async (): Promise<CompanyAdminSummary> => {
+    const res = await http.get<{ success: boolean; data: CompanyAdminSummary }>('/companies/admin-summary');
+    return res.data.data;
   },
 
   /**

@@ -46,7 +46,7 @@ export interface PublicInterviewDetails {
   interviewType?: string | null;
   status: string;
   scheduledAt: string;
-  durationMin: number;
+  durationMin: number | null;
   location?: string | null;
   meetingLink?: string | null;
   confirmedAt?: string | null;
@@ -91,7 +91,7 @@ export interface InterviewListItem {
   interviewerAvatar?: string | null;
   interviewType?: string | null;
   scheduledAt: string;
-  durationMin: number;
+  durationMin: number | null;
   location?: string | null;
   meetingLink?: string | null;
   status: string;

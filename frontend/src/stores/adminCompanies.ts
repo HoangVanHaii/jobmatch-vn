@@ -4,7 +4,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { adminCompanyApi } from '@/services/adminCompany.api';
-import type { Company, CompanyStatus } from '@/types/company';
+import type { Company, CompanyAdminSummary, CompanyStatus } from '@/types/company';
 import { useToastStore } from './toast';
 
 export interface AdminCompaniesFilters {
@@ -28,16 +28,12 @@ export const useAdminCompaniesStore = defineStore('adminCompanies', () => {
   const page = ref(1);
   const pageSize = ref(20);
   const total = ref(0);
+  const adminSummary = ref<CompanyAdminSummary | null>(null);
   const filters = ref<AdminCompaniesFilters>({ ...DEFAULT_FILTERS });
 
   const paged = computed(() => companies.value);
   const canGoNext = computed(() => page.value * pageSize.value < total.value);
   const canGoPrev = computed(() => page.value > 1);
-
-  const summary = computed(() => ({
-    total: total.value,
-    displayed: companies.value.length,
-  }));
 
   async function refetch(): Promise<void> {
     loading.value = true;
@@ -60,6 +56,15 @@ export const useAdminCompaniesStore = defineStore('adminCompanies', () => {
       total.value = 0;
     } finally {
       loading.value = false;
+    }
+  }
+
+  async function fetchAdminSummary(): Promise<void> {
+    try {
+      adminSummary.value = await adminCompanyApi.adminSummary();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Không tải được tổng quan công ty';
+      useToastStore().error(msg);
     }
   }
 
@@ -89,9 +94,8 @@ export const useAdminCompaniesStore = defineStore('adminCompanies', () => {
     const toast = useToastStore();
     try {
       await adminCompanyApi.updateStatus(companyId, status);
-      const c = companies.value.find((x: Company) => x.id === companyId);
-      if (c) c.status = status;
       toast.success('Đã cập nhật trạng thái công ty');
+      await Promise.all([refetch(), fetchAdminSummary()]);
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Cập nhật thất bại';
       toast.error(msg);
@@ -109,9 +113,9 @@ export const useAdminCompaniesStore = defineStore('adminCompanies', () => {
   }
 
   return {
-    companies, loading, error, page, pageSize, total, filters,
-    paged, canGoNext, canGoPrev, summary,
-    refetch, setFilter, resetFilters, changeStatus,
+    companies, loading, error, page, pageSize, total, adminSummary, filters,
+    paged, canGoNext, canGoPrev,
+    refetch, fetchAdminSummary, setFilter, resetFilters, changeStatus,
     goToPage, nextPage, prevPage,
   };
 });

@@ -3,13 +3,17 @@ import { auth, adminOnly } from '../middleware/auth';
 import { db } from '../config/database';
 import { users, jobs, companies, subscriptions, payments } from '../db/schema';
 import { sql } from 'drizzle-orm';
-import { adminUserRouter} from './admin/user';
+import { adminUserRouter } from './admin/user';
 import { adminJobRouter } from './admin/job';
+import { adminApplicationRouter } from './admin/application';
+import { adminDashboardRouter } from './admin/dashboard';
 
 export const adminRouter = Router();
 adminRouter.use(auth, adminOnly);
 adminRouter.use('/users', adminUserRouter);
 adminRouter.use('/jobs', adminJobRouter);
+adminRouter.use('/applications', adminApplicationRouter);
+adminRouter.use('/dashboard', adminDashboardRouter);
 
 // Stats
 adminRouter.get('/stats', async (_req, res, next) => {

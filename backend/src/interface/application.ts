@@ -79,6 +79,43 @@ export type ApplicationStatusValue =
   | 'rejected'
   | 'withdrawn';
 
+/** Search and pagination filters for the admin application directory. */
+export interface AdminApplicationListQuery {
+  q?: string;
+  status?: ApplicationStatusValue;
+  page: number;
+  limit: number;
+}
+
+/** Admin list row with candidate, job, company, CV and AI-match context. */
+export interface AdminApplicationListRow {
+  id: string;
+  candidateId: string;
+  candidateName: string | null;
+  candidateEmail: string | null;
+  candidateAvatarUrl: string | null;
+  isAnonymous: boolean | null;
+  jobId: string;
+  jobTitle: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  status: ApplicationStatusValue;
+  stage: string | null;
+  aiMatchScore: string | null;
+  aiMatchReason: 'success' | 'quota_exceeded' | 'failed' | null;
+  cvTitle: string | null;
+  cvUrl: string | null;
+  appliedAt: Date;
+  viewedAt: Date | null;
+  updatedAt: Date;
+}
+
+/** Global counts for the admin application status filters. */
+export interface AdminApplicationCounts {
+  total: number;
+  byStatus: Record<ApplicationStatusValue, number>;
+}
+
 /**
  * Row trả về cho candidate (`GET /me`) — JOIN job + company để FE render
  * card trực tiếp không cần query thêm.

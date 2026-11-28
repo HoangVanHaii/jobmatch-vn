@@ -106,11 +106,13 @@ const assertJobIsApplyable = async (
       id: jobs.id,
       status: jobs.status,
       companyId: jobs.companyId,
+      companyStatus: companies.status,
       postedBy: jobs.postedBy,
       assignedTo: jobs.assignedTo,
       deadline: jobs.deadline,
     })
     .from(jobs)
+    .leftJoin(companies, eq(jobs.companyId, companies.id))
     .where(eq(jobs.id, jobId))
     .limit(1);
 
@@ -123,6 +125,9 @@ const assertJobIsApplyable = async (
       'JOB_NOT_APPLYABLE',
       `Job đang ở trạng thái "${job.status}", không nhận hồ sơ mới.`,
     );
+  }
+  if (job.companyStatus !== 'active') {
+    throw new AppError(404, 'JOB_NOT_FOUND', 'Job không tồn tại hoặc không còn hiển thị');
   }
   if (job.deadline && job.deadline < new Date()) {
     throw new AppError(400, 'JOB_EXPIRED', 'Job đã hết hạn nộp hồ sơ');
@@ -664,7 +669,7 @@ export const getById = async (
       throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Application không tồn tại');
     }
   }
- if (userRole !== 'candidate' && row.status === 'pending') {
+  if (userRole === 'employer' && row.status === 'pending') {
     const now = new Date();
     try {
       await db
@@ -1007,7 +1012,7 @@ export const updateStatus = async (
     .update(applications)
     .set({
       status,
-      stage: stage ?? null,
+      ...(stage !== undefined ? { stage: stage || null } : {}),
       updatedAt: new Date(),
       // Auto-set viewedAt khi employer lần đầu xem (status chuyển từ pending → viewed).
       ...(viewedAt ? { viewedAt } : {}),

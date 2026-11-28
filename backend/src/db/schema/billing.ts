@@ -1,4 +1,5 @@
 import { pgTable, uuid, text, integer, numeric, boolean, timestamp, jsonb, index } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { users } from './users';
 import { subscriptionStatusEnum, paymentStatusEnum } from './enums';
 
@@ -48,4 +49,7 @@ export const payments = pgTable('payments', {
   updatedAt: timestamp('updated_at', { withTimezone: true }),
 }, (t) => ({
   planIdx: index('idx_payments_plan').on(t.planId),
+  subscriptionPaidIdx: index('idx_payments_subscription_paid')
+    .on(t.subscriptionId)
+    .where(sql`${t.status} = 'paid'`),
 }));

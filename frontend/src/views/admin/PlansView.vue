@@ -52,18 +52,7 @@ async function fetchPlans() {
       page: 1,
       limit: 100,
     });
-    // TEST ONLY — mock số liệu để kiểm tra UI với số lớn: "pro test" =
-    // 1.000 người / 100.000.867đ, "Gói siêu pro" = 10.000 người / 1 tỷ.
-    // XOÁ khối này khi test xong, trả lại gán thẳng: plans.value = res.data;
-    plans.value = res.data.map((p) => {
-      if (p.code === 'pro') {
-        return { ...p, subscriberCount: 1000, revenueVnd: '100000867' };
-      }
-      if (p.code === 'promax') {
-        return { ...p, subscriberCount: 10000, revenueVnd: '1000000000' };
-      }
-      return p;
-    });
+    plans.value = res.data;
     totalAll.value = res.pagination.total;
   } catch (e: any) {
     toast.error('Không tải được danh sách gói: ' + e.message);
@@ -221,7 +210,7 @@ function formatQuota(v: unknown): string {
 /**
  * Quyền lợi hiển thị trên card — CHỈ liệt kê tính năng gói hỗ trợ (key thiếu
  * hoặc 0 bị ẨN, không dùng dấu ✕ như bản admin cũ) và format giống hệt card
- * candidate: "Ứng tuyển: Không giới hạn" — để 2 trang đồng nhất tuyệt đối.
+ * candidate để hai trang đồng nhất.
  */
 function supportedQuotas(plan: Plan): { label: string; value: string }[] {
   const features = plan.features as Record<string, unknown>;
@@ -239,7 +228,11 @@ function getPlanDescription(plan: Plan): string {
 
   const features = plan.features as Record<string, unknown>;
   const isUnlimitedPost = features.job_post === undefined || isUnlimitedQuota(features.job_post);
-  const hasAI = Number(features.ai_cv_analysis) > 0 || Number(features.job_generation) > 0;
+  const hasAI =
+    Number(features.ai_cv_parsed) > 0 ||
+    Number(features.ai_cv_analysis) > 0 ||
+    Number(features.ai_cv_match) > 0 ||
+    Number(features.job_generation) > 0;
 
   if (isUnlimitedPost && hasAI) return 'Giải pháp cao cấp với quyền năng AI không giới hạn.';
   if (hasAI) return 'Nâng tầm hiệu suất tuyển dụng với công cụ AI thông minh.';
@@ -251,6 +244,12 @@ function formatPlanDescription(plan: Plan): string {
   if (typeof plan.description === 'string' && plan.description.trim()) {
     return plan.description.trim();
   }
+  if (plan.description && typeof plan.description === 'object') {
+    const candidate = plan.description.candidate?.trim();
+    const employer = plan.description.employer?.trim();
+    const other = Object.values(plan.description).find((value) => value.trim());
+    if (candidate || employer || other) return candidate || employer || other || '';
+  }
   return getPlanDescription(plan);
 }
 
@@ -261,6 +260,7 @@ const modalOpen = ref(false);
 const modalMode = ref<'create' | 'edit'>('create');
 const saving = ref(false);
 const editingId = ref<string | null>(null);
+const descriptionLocale = ref<'candidate' | 'employer' | null>(null);
 
 interface FormState {
   code: string;
@@ -304,10 +304,15 @@ function onQuotaInput(key: string) {
 }
 
 const form = ref<FormState>(emptyForm());
+const hasLegacyApplyQuota = computed(() => {
+  const plan = plans.value.find((item) => item.id === editingId.value);
+  return modalMode.value === 'edit' && plan?.features.apply !== undefined;
+});
 
 function openCreate() {
   modalMode.value = 'create';
   editingId.value = null;
+  descriptionLocale.value = null;
   form.value = emptyForm();
   modalOpen.value = true;
 }
@@ -316,10 +321,24 @@ function openEdit(plan: Plan) {
   modalMode.value = 'edit';
   editingId.value = plan.id;
   const features = plan.features as Record<string, unknown>;
+  const description =
+    plan.description && typeof plan.description === 'object'
+      ? plan.description
+      : null;
+  descriptionLocale.value = description
+    ? description.candidate?.trim()
+      ? 'candidate'
+      : description.employer?.trim()
+        ? 'employer'
+        : 'candidate'
+    : null;
   form.value = {
     code: plan.code,
     name: plan.name,
-    description: typeof plan.description === 'string' ? plan.description : (plan.description ? JSON.stringify(plan.description) : ''),
+    description:
+      typeof plan.description === 'string'
+        ? plan.description
+        : description?.[descriptionLocale.value ?? 'candidate'] ?? '',
     priceVnd: plan.priceVnd,
     durationDays: String(plan.durationDays),
     isActive: plan.isActive !== false,
@@ -340,7 +359,12 @@ function openEdit(plan: Plan) {
 
 function buildPayload(): PlanCreatePayload {
   const code = form.value.code.trim().toLowerCase().replace(/\s+/g, '_');
-  const features: Record<string, unknown> = {};
+  const currentPlan = editingId.value
+    ? plans.value.find((plan) => plan.id === editingId.value)
+    : undefined;
+  const features: Record<string, unknown> = currentPlan
+    ? { ...currentPlan.features }
+    : {};
   for (const f of QUOTA_FIELDS) {
     // Toggle ∞ bật → lưu sentinel -1 (server hiểu "Không giới hạn").
     if (form.value.unlimited[f.key]) {
@@ -350,12 +374,25 @@ function buildPayload(): PlanCreatePayload {
     const val = form.value.quotas[f.key];
     if (val !== '' && val !== undefined) {
       features[f.key] = Number(val);
+    } else {
+      delete features[f.key];
     }
   }
+  const descriptionText = form.value.description.trim();
+  const localizedDescription =
+    modalMode.value === 'edit' &&
+    currentPlan?.description &&
+    typeof currentPlan.description === 'object' &&
+    descriptionLocale.value
+      ? {
+          ...currentPlan.description,
+          [descriptionLocale.value]: descriptionText,
+        }
+      : undefined;
   return {
     code,
     name: form.value.name.trim(),
-    description: form.value.description.trim() || null,
+    description: localizedDescription ?? (descriptionText || null),
     priceVnd: Number(form.value.priceVnd),
     durationDays: Number(form.value.durationDays),
     features,
@@ -369,7 +406,11 @@ async function handleSave() {
   if (!payload.code) return toast.error('Mã gói (code) không được để trống');
   if (!/^[a-z0-9_]+$/.test(payload.code)) return toast.error('Mã gói chỉ gồm chữ thường, số và dấu _');
   if (!payload.name) return toast.error('Tên gói không được để trống');
-  if (Object.keys(payload.features).length === 0) {
+  const hasSupportedQuota = QUOTA_FIELDS.some((field) => {
+    const value = form.value.quotas[field.key];
+    return form.value.unlimited[field.key] || (value !== '' && value !== undefined);
+  });
+  if (!hasSupportedQuota && modalMode.value === 'create') {
     return toast.error('Gói phải có ít nhất 1 giới hạn sử dụng (điền số cụ thể, hoặc -1 = không giới hạn)');
   }
   const badQuota = QUOTA_FIELDS.find(f => {
@@ -847,7 +888,13 @@ async function reactivate(plan: Plan) {
           <!-- Description -->
           <div>
             <label class="block text-sm font-medium text-gray-700 mb-1">
-              Mô tả gói
+              {{
+                descriptionLocale === 'candidate'
+                  ? 'Mô tả ứng viên'
+                  : descriptionLocale === 'employer'
+                    ? 'Mô tả nhà tuyển dụng'
+                    : 'Mô tả gói'
+              }}
             </label>
             <textarea
               v-model="form.description"
@@ -857,7 +904,11 @@ async function reactivate(plan: Plan) {
               class="w-full resize-none rounded-lg border border-gray-200 px-3 py-2 text-sm outline-none transition focus:border-[#0d6ee8] focus:ring-2 focus:ring-[#dbeafe]"
             ></textarea>
             <p class="mt-1 text-xs text-gray-400">
-              Hiển thị ngay dưới giá trên card gói và trang bảng giá. Để trống sẽ tự sinh mô tả theo tính năng của gói.
+              {{
+                descriptionLocale
+                  ? 'Khi lưu sẽ chỉ cập nhật mô tả này và giữ nguyên mô tả cho vai trò còn lại.'
+                  : 'Hiển thị ngay dưới giá trên card gói và trang bảng giá. Để trống sẽ tự sinh mô tả theo tính năng của gói.'
+              }}
             </p>
           </div>
 
@@ -907,6 +958,9 @@ async function reactivate(plan: Plan) {
                   </button>
                 </div>
               </div>
+              <p v-if="hasLegacyApplyQuota" class="mt-2 text-xs text-amber-700">
+                Gói này có cấu hình apply cũ trong DB. Backend hiện không giới hạn số lần ứng tuyển; giá trị cũ sẽ được giữ nguyên khi lưu.
+              </p>
             </div>
           </div>
 

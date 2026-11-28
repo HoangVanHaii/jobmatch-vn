@@ -18,6 +18,7 @@ export interface AdminUserListParams {
   role?: 'candidate' | 'employer' | 'admin';
   status?: 'active' | 'suspended' | 'pending' | 'banned';
   sort?: 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'recently-active';
+  createdWithin?: 'today' | '7d' | '30d';
 }
 
 export interface AdminPagination {
@@ -74,6 +75,7 @@ export const adminUserApi = {
     if (params.role) clean.role = params.role;
     if (params.status) clean.status = params.status;
     if (params.sort) clean.sort = params.sort;
+    if (params.createdWithin) clean.createdWithin = params.createdWithin;
 
     const res = await http.get<unknown>(
       '/admin/users',

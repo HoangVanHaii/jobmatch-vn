@@ -2,8 +2,17 @@ export interface User {
     id: string;
     email: string;
     role: 'candidate' | 'employer' | 'admin';
-    status: 'pending' | 'active' | 'suspended' | 'deleted';
+    status: 'pending' | 'active' | 'suspended' | 'banned' | 'deleted';
+    fullName?: string | null;
     avatarUrl?: string;
+    phone?: string | null;
+    emailVerifiedAt?: Date | null;
+    lastLoginAt?: Date | null;
+    hasPassword?: boolean;
+    linkedProviders?: {
+        provider: 'google' | 'facebook' | 'github';
+        providerEmail: string | null;
+    }[];
     createdAt?: Date;
     updatedAt?: Date;
     deletedAt?: Date;

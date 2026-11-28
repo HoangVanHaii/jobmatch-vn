@@ -21,6 +21,7 @@ export const companyRouter = Router();
 const createCompany = [auth, requireRole('employer', 'admin')];
 
 companyRouter.get('/', optionalAuth, validateListCompanies, companyController.list);
+companyRouter.get('/admin-summary', auth, adminOnly, companyController.adminSummary);
 companyRouter.get('/me', auth, companyController.getMyCompany);
 companyRouter.get('/me/invites', auth, companyController.getMyInvites);
 companyRouter.get('/by-slug/:slug', optionalAuth, companyController.getBySlug);

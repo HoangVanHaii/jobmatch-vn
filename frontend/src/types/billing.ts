@@ -54,13 +54,17 @@ export interface SubscriptionHistoryItem {
     planName: string;
     planDurationDays: number;
     priceVnd: string;
+    /** Total actual successful payments linked to this subscription (admin list). */
+    paidAmountVnd?: string;
+    /** Latest successful payment time; null for free/comped subscriptions. */
+    paidAt?: string | null;
     status: SubscriptionStatus;
     startedAt: string;
     expiresAt: string;
     payosOrderId: string | null;
     autoRenew: boolean;
     /** Tổng LLM tokens đã dùng trong sub period (sum usage_logs.token). */
-    totalTokens: number;
+    totalTokens?: number;
     createdAt: string;
 
     /**

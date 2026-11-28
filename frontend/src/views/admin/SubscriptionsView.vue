@@ -119,23 +119,33 @@ const statusFilter = ref<'all' | SubscriptionStatus>('all');
 const entitySubs = ref<SubscriptionHistoryItem[]>([]);
 const entityStatsLoading = ref(false);
 
-async function fetchGlobalStats() {
-  const statsRes = await subscriptionApi.list({ page: 1, limit: 100 });
-  let all = statsRes.data;
-  const total = statsRes.pagination.total;
-  const totalPages = statsRes.pagination.totalPages;
-  if (totalPages > 1) {
-    const pageReqs = [];
-    for (let p = 2; p <= totalPages; p++) {
-      pageReqs.push(subscriptionApi.list({ page: p, limit: 100 }));
-    }
-    const rest = await Promise.all(pageReqs);
-    for (const r of rest) {
-      all = all.concat(r.data);
-    }
+async function fetchAllSubscriptions(
+  filters: { status?: SubscriptionStatus; userId?: string; planId?: string } = {},
+): Promise<{ data: SubscriptionHistoryItem[]; total: number }> {
+  const firstPage = await subscriptionApi.list({ ...filters, page: 1, limit: 100 });
+  const all = [...firstPage.data];
+  const totalPages = firstPage.pagination.totalPages;
+  const batchSize = 10;
+
+  for (let firstPageInBatch = 2; firstPageInBatch <= totalPages; firstPageInBatch += batchSize) {
+    const lastPageInBatch = Math.min(firstPageInBatch + batchSize - 1, totalPages);
+    const pages = Array.from(
+      { length: lastPageInBatch - firstPageInBatch + 1 },
+      (_, index) => firstPageInBatch + index,
+    );
+    const results = await Promise.all(
+      pages.map((page) => subscriptionApi.list({ ...filters, page, limit: 100 })),
+    );
+    for (const result of results) all.push(...result.data);
   }
-  subs.value = all;
-  totalAllSubs.value = total;
+
+  return { data: all, total: firstPage.pagination.total };
+}
+
+async function fetchGlobalStats() {
+  const result = await fetchAllSubscriptions();
+  subs.value = result.data;
+  totalAllSubs.value = result.total;
 }
 
 async function fetchTablePage(page = tablePage.value) {
@@ -168,28 +178,24 @@ async function fetchEntityStats() {
   if (viewMode.value === 'plan' && selectedPlan.value) {
     entityStatsLoading.value = true;
     try {
-      const res = await subscriptionApi.list({
-        page: 1,
-        limit: 100,
-        planId: selectedPlan.value.id,
-      });
-      entitySubs.value = res.data;
-    } catch {
+      const result = await fetchAllSubscriptions({ planId: selectedPlan.value.id });
+      entitySubs.value = result.data;
+    } catch (error) {
       entitySubs.value = [];
+      const message = error instanceof Error ? error.message : 'Lỗi không xác định';
+      toast.error(`Không tải được thống kê subscription: ${message}`);
     } finally {
       entityStatsLoading.value = false;
     }
   } else if (viewMode.value === 'user' && selectedUser.value) {
     entityStatsLoading.value = true;
     try {
-      const res = await subscriptionApi.list({
-        page: 1,
-        limit: 100,
-        userId: selectedUser.value.id,
-      });
-      entitySubs.value = res.data;
-    } catch {
+      const result = await fetchAllSubscriptions({ userId: selectedUser.value.id });
+      entitySubs.value = result.data;
+    } catch (error) {
       entitySubs.value = [];
+      const message = error instanceof Error ? error.message : 'Lỗi không xác định';
+      toast.error(`Không tải được thống kê subscription: ${message}`);
     } finally {
       entityStatsLoading.value = false;
     }
@@ -208,9 +214,11 @@ async function fetchAllData() {
       fetchTablePage(tablePage.value),
       fetchEntityStats(),
     ]);
-  } catch {
+  } catch (error) {
     subs.value = [];
     totalAllSubs.value = 0;
+    const message = error instanceof Error ? error.message : 'Lỗi không xác định';
+    toast.error(`Không tải được dữ liệu subscription: ${message}`);
   } finally {
     loading.value = false;
     triggerCountAnimation(1150);
@@ -562,7 +570,7 @@ async function handleToggleAutoRenew(row: SubscriptionHistoryItem) {
   try {
     const updated = await subscriptionApi.update(row.id, { autoRenew: !row.autoRenew });
     row.autoRenew = updated.autoRenew;
-    toast.success(`Đã ${row.autoRenew ? 'bật' : 'tắt'} tự động gia hạn`);
+    toast.success(`Đã ${row.autoRenew ? 'bật' : 'tắt'} cờ autoRenew`);
   } catch (e: any) {
     toast.error('Lỗi: ' + (e?.response?.data?.message ?? e.message));
   } finally {

@@ -59,7 +59,7 @@ const PLAN_SEEDS = [
     description: 'Phù hợp với người mới bắt đầu tìm việc, cung cấp các công cụ cần thiết để hỗ trợ quá trình ứng tuyển và cải thiện CV.',
     priceVnd: '0',
     durationDays: 30,
-    features: { apply: 20, job_post: 5, ai_cv_parsed: 5, ai_cv_analysis: 10, job_generation: 5 },
+    features: { job_post: 5, ai_cv_parsed: 5, ai_cv_analysis: 10, ai_cv_match: 10, job_generation: 5 },
     isActive: true,
   },
   {
@@ -69,7 +69,7 @@ const PLAN_SEEDS = [
     description: 'Phù hợp với người tìm việc thường xuyên, hỗ trợ bạn sử dụng các công cụ ứng tuyển và tối ưu CV hiệu quả hơn.',
     priceVnd: '2000',
     durationDays: 30,
-    features: { apply: 50, job_post: 10, ai_cv_parsed: 15, ai_cv_analysis: 30, job_generation: 10 },
+    features: { job_post: 10, ai_cv_parsed: 15, ai_cv_analysis: 30, ai_cv_match: 20, job_generation: 10 },
     isActive: true,
   },
   {
@@ -79,7 +79,7 @@ const PLAN_SEEDS = [
     description: 'Phù hợp với người đang tích cực tìm việc và cần sử dụng thường xuyên các công cụ hỗ trợ ứng tuyển và phân tích CV.',
     priceVnd: '3000',
     durationDays: 30,
-    features: { apply: 100, job_post: 30, ai_cv_parsed: 30, ai_cv_analysis: 60, job_generation: 30 },
+    features: { job_post: 30, ai_cv_parsed: 30, ai_cv_analysis: 60, ai_cv_match: 40, job_generation: 30 },
     isActive: true,
   },
   {
@@ -89,7 +89,7 @@ const PLAN_SEEDS = [
     description: 'Phiên bản năm của gói Premium — giá 10x tháng, tặng 2 tháng.',
     priceVnd: '4000',
     durationDays: 365,
-    features: { apply: 60, job_post: 12, ai_cv_parsed: 18, ai_cv_analysis: 36, job_generation: 12 },
+    features: { job_post: 12, ai_cv_parsed: 18, ai_cv_analysis: 36, ai_cv_match: 24, job_generation: 12 },
     isActive: true,
   },
   {
@@ -99,7 +99,7 @@ const PLAN_SEEDS = [
     description: 'Phiên bản năm của gói Professional — giá 10x tháng, tặng 2 tháng.',
     priceVnd: '5000',
     durationDays: 365,
-    features: { apply: 120, job_post: 36, ai_cv_parsed: 36, ai_cv_analysis: 72, job_generation: 36 },
+    features: { job_post: 36, ai_cv_parsed: 36, ai_cv_analysis: 72, ai_cv_match: 48, job_generation: 36 },
     isActive: true,
   },
 ] as const;

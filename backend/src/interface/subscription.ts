@@ -20,16 +20,20 @@ export type NewSubscription = InferInsertModel<typeof subscriptions>;
  * - Controller sẽ convert Date → ISO string trước khi response
  *   (xem `SubscriptionListItem` dưới đây).
  *
- * `totalTokens` được populate chỉ ở `subscriptionService.listByUser` (cho
- * section "Lịch sử subscription" của BillingHistoryView). Các methods khác
- * (`getById`, `admin list/update`) chưa cần → để mặc định 0 nếu undefined.
+ * `totalTokens` chỉ được populate ở `subscriptionService.listByUser` (cho
+ * section "Lịch sử subscription" của BillingHistoryView), không có trong
+ * admin list/update response.
  */
 export type SubscriptionWithPlan = Subscription & {
     planCode: string;
     planName: string;
     planDurationDays: number;
     priceVnd: string;
-    totalTokens: number;
+    totalTokens?: number;
+    /** Actual amount collected from linked paid payments; differs from current plan price. */
+    paidAmountVnd?: string;
+    /** Latest successful payment timestamp, used for revenue reporting. */
+    paidAt?: Date | null;
 
     /**
      * Thông tin user — chỉ populate ở admin `list` (join users/user_profiles).

@@ -83,6 +83,17 @@ async function syncExpiredStatus(
     }
 }
 
+function paidPaymentMatchesSubscription() {
+    return sql`p.status = 'paid'
+        AND (
+            p.subscription_id = ${subscriptions.id}
+            OR (
+                p.subscription_id IS NULL
+                AND p.order_code = ${subscriptions.payosOrderId}
+            )
+        )`;
+}
+
 /**
  * Build WHERE clause cho status filter, áp dụng "effective status" ở SQL layer.
  *
@@ -618,6 +629,16 @@ export const subscriptionService = {
                     planName: plans.name,
                     planDurationDays: plans.durationDays,
                     priceVnd: plans.priceVnd,
+                    paidAmountVnd: sql<string>`COALESCE((
+                        SELECT SUM(p.amount_vnd)
+                        FROM payments p
+                        WHERE ${paidPaymentMatchesSubscription()}
+                    ), 0)::text`,
+                    paidAt: sql<Date | null>`(
+                        SELECT MAX(COALESCE(p.updated_at, p.created_at))
+                        FROM payments p
+                        WHERE ${paidPaymentMatchesSubscription()}
+                    )`,
                     // Thông tin user cho Admin UI (avatar/tên/email) — join
                     // users + user_profiles; listByUser KHÔNG cần (user tự xem).
                     userEmail: users.email,

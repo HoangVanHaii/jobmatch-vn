@@ -17,7 +17,7 @@ import RoleBadge from './RoleBadge.vue';
 import { useAdminUsersStore } from '@stores/adminUsers';
 import { useToastStore } from '@stores/toast';
 import {
-  formatDate, relativeTime, initialsFromName, roleLabel, type UserRole,
+  formatDate, relativeTime, initialsFromName,
 } from '@/utils/format';
 import {
   Loader2, AlertCircle, RefreshCw, KeyRound, Link2, Mail,
@@ -201,8 +201,18 @@ function resendVerification(): void {
           <div>
             <dt class="font-medium" style="color: var(--admin-text-muted);">Hoạt động gần nhất</dt>
             <dd class="mt-1" style="color: var(--admin-text);">
-              {{ relativeTime(user.updatedAt) }}
+              {{ user.lastLoginAt ? relativeTime(user.lastLoginAt) : 'Chưa đăng nhập' }}
             </dd>
+          </div>
+          <div>
+            <dt class="font-medium" style="color: var(--admin-text-muted);">Email</dt>
+            <dd class="mt-1" style="color: var(--admin-text);">
+              {{ user.emailVerifiedAt ? `Đã xác thực ${formatDate(user.emailVerifiedAt)}` : 'Chưa xác thực' }}
+            </dd>
+          </div>
+          <div v-if="user.phone">
+            <dt class="font-medium" style="color: var(--admin-text-muted);">Số điện thoại</dt>
+            <dd class="mt-1" style="color: var(--admin-text);">{{ user.phone }}</dd>
           </div>
         </dl>
       </div>

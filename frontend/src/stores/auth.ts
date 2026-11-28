@@ -45,6 +45,11 @@ export interface User {
   createdAt?: Date | string | null;
   /** Timestamp cập nhật cuối — dùng cho "Hoạt động gần nhất". */
   updatedAt?: Date | string | null;
+  /** Thời điểm tài khoản xác thực email. */
+  emailVerifiedAt?: Date | string | null;
+  /** Lần đăng nhập gần nhất, không dùng updatedAt thay thế. */
+  lastLoginAt?: Date | string | null;
+  phone?: string | null;
   /**
    * Timestamp xoá mềm. BE lưu field riêng `deleted_at` (không phải status enum).
    * Nếu != null thì user đã bị soft delete — status vẫn giữ giá trị cũ.

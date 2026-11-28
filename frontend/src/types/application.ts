@@ -121,6 +121,39 @@ export interface ListEmployerResult {
   limit: number;
 }
 
+/** Admin list row includes full candidate identity and job/company context. */
+export interface AdminApplicationListRow {
+  id: string;
+  candidateId: string;
+  candidateName: string | null;
+  candidateEmail: string | null;
+  candidateAvatarUrl: string | null;
+  isAnonymous: boolean | null;
+  jobId: string;
+  jobTitle: string | null;
+  companyId: string | null;
+  companyName: string | null;
+  status: ApplicationStatus;
+  stage: string | null;
+  aiMatchScore: string | null;
+  aiMatchReason: 'success' | 'quota_exceeded' | 'failed' | null;
+  cvTitle: string | null;
+  cvUrl: string | null;
+  appliedAt: string;
+  viewedAt: string | null;
+  updatedAt: string;
+}
+
+export interface AdminApplicationCounts {
+  total: number;
+  byStatus: Record<ApplicationStatus, number>;
+}
+
+export interface AdminApplicationListResult {
+  data: AdminApplicationListRow[];
+  pagination: PaginationMeta;
+}
+
 /** Body PATCH /:id/status — employer đổi status/stage. */
 export interface UpdateStatusBody {
   status: ApplicationStatus;

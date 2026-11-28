@@ -20,6 +20,7 @@ export interface AdminUsersFilters {
   role: UserRole | 'all';
   status: UserStatus | 'all';
   sort: 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'recently-active';
+  createdWithin: 'all' | 'today' | '7d' | '30d';
 }
 
 const DEFAULT_FILTERS: AdminUsersFilters = {
@@ -27,6 +28,7 @@ const DEFAULT_FILTERS: AdminUsersFilters = {
   role: 'all',
   status: 'all',
   sort: 'newest',
+  createdWithin: 'all',
 };
 
 // Default counts khi BE chưa trả về (tránh lỗi null).
@@ -74,6 +76,7 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
         role: filters.value.role !== 'all' ? filters.value.role : undefined,
         status: filters.value.status !== 'all' ? filters.value.status : undefined,
         sort: filters.value.sort,
+        createdWithin: filters.value.createdWithin !== 'all' ? filters.value.createdWithin : undefined,
       });
       users.value = res.data;
       total.value = res.pagination.total;
@@ -158,8 +161,7 @@ export const useAdminUsersStore = defineStore('adminUsers', () => {
       // Local update cho UX mượt — counts sẽ đúng sau khi refetch.
       const u = users.value.find(x => x.id === userId);
       if (u) u.status = status;
-      // Refetch counts để cập nhật breakdown byStatus.
-      fetchCounts();
+      await Promise.all([refetch(), fetchCounts()]);
       toast.success('Đã cập nhật trạng thái người dùng');
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Cập nhật thất bại';

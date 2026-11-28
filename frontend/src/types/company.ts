@@ -42,10 +42,21 @@ export interface Company {
   social?: CompanySocial | null;
   address?: CompanyAddress | null;
   createdBy?: string | null;
+  email?: string | null;
+  jobCount?: number;
+  liveJobCount?: number;
   createdAt: string; // ISO 8601
   metadata?: CompanyMetadata;
   /** Chỉ xuất hiện khi lấy chi tiết (getById/getBySlug) qua withLiveJobs */
   jobs?: CompanyJob[];
+}
+
+/** Global counts and filter options for the admin company directory. */
+export interface CompanyAdminSummary {
+  total: number;
+  byStatus: Record<CompanyStatus, number>;
+  industries: string[];
+  sizeRanges: string[];
 }
 
 /** Payload tạo công ty — POST /companies (slug tự sinh, createdBy lấy từ token) */

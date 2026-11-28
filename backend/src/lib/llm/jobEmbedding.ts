@@ -170,6 +170,7 @@ export const searchSimilarJobs = async (
     sql`e.content_type = 'job'`,
     sql`e.model = ${env.GEMINI_EMBEDDING_MODEL}`,
     sql`j.status = 'live'`,
+    sql`c.status = 'active'`,
   ];
   if (locationCity) filters.push(sql`j.location->>'city' = ${locationCity}`);
   if (jobLevel) filters.push(sql`j.job_level = ${jobLevel}`);

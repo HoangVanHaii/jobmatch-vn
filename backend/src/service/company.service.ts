@@ -2,9 +2,9 @@
  * Company service — business logic cho CRUD + lifecycle status
  */
 import { db } from '../config/database';
-import { companies, companyMembers, jobs, notifications } from '../db/schema';
-import { eq, and, ne, ilike, desc, count } from 'drizzle-orm';
-import type { Company, CompanyStatus } from '../interface/company';
+import { companies, companyMembers, jobs, notifications, users } from '../db/schema';
+import { eq, and, ne, ilike, desc, count, inArray, sql } from 'drizzle-orm';
+import type { Company, CompanyAdminSummary, CompanyStatus } from '../interface/company';
 import { AppError } from '../middleware/errorHandler';
 import type {
   CreateCompanyInput,
@@ -101,8 +101,106 @@ export const companyService = {
       db.select({ count: count() }).from(companies).where(where),
     ]);
 
+    // Lấy email liên hệ thật từ users (createdBy hoặc owner từ companyMembers)
+    const creatorIds = rows.map((r) => r.createdBy).filter((id): id is string => Boolean(id));
+    const compIds = rows.map((r) => r.id);
+
+    let userEmailMap = new Map<string, string>();
+    if (creatorIds.length > 0) {
+      const creatorUsers = await db
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(inArray(users.id, creatorIds));
+      userEmailMap = new Map(creatorUsers.map((u) => [u.id, u.email]));
+    }
+
+    let memberEmailMap = new Map<string, string>();
+    if (compIds.length > 0) {
+      const ownerMembers = await db
+        .select({ companyId: companyMembers.companyId, email: users.email })
+        .from(companyMembers)
+        .innerJoin(users, eq(companyMembers.userId, users.id))
+        .where(and(
+          inArray(companyMembers.companyId, compIds),
+          eq(companyMembers.status, 'active'),
+          eq(companyMembers.role, 'owner'),
+        ));
+      memberEmailMap = new Map(ownerMembers.map((m) => [m.companyId, m.email]));
+    }
+
+    const jobStats = viewerRole === 'admin' && compIds.length > 0
+      ? await db
+          .select({
+            companyId: jobs.companyId,
+            jobCount: count(),
+            liveJobCount: sql<number>`count(*) filter (where ${jobs.status} = 'live')::int`,
+          })
+          .from(jobs)
+          .where(inArray(jobs.companyId, compIds))
+          .groupBy(jobs.companyId)
+      : [];
+    const jobStatsMap = new Map(jobStats.map((row) => [row.companyId, row]));
+
+    const items = rows.map((comp) => {
+      const realEmail =
+        memberEmailMap.get(comp.id) ||
+        (comp.createdBy ? userEmailMap.get(comp.createdBy) : null) ||
+        (comp.metadata && typeof comp.metadata === 'object' && 'email' in comp.metadata ? String(comp.metadata.email) : null) ||
+        null;
+      const companyJobStats = jobStatsMap.get(comp.id);
+
+      return {
+        ...comp,
+        email: realEmail,
+        ...(viewerRole === 'admin' && {
+          jobCount: companyJobStats?.jobCount ?? 0,
+          liveJobCount: companyJobStats?.liveJobCount ?? 0,
+        }),
+      };
+    });
+
     const total = Number(countRes[0]?.count ?? 0);
-    return { items: rows, total, page, limit };
+    return { items, total, page, limit };
+  },
+
+  /** Global counts and filter options for the admin company directory. */
+  getAdminSummary: async (): Promise<CompanyAdminSummary> => {
+    const [rows, industryRows, sizeRows] = await Promise.all([
+      db
+        .select({ status: companies.status, count: count() })
+        .from(companies)
+        .groupBy(companies.status),
+      db
+        .select({ value: companies.industry })
+        .from(companies)
+        .groupBy(companies.industry)
+        .orderBy(companies.industry),
+      db
+        .select({ value: companies.sizeRange })
+        .from(companies)
+        .groupBy(companies.sizeRange)
+        .orderBy(companies.sizeRange),
+    ]);
+
+    const byStatus: Record<CompanyStatus, number> = {
+      active: 0,
+      banned: 0,
+      removed: 0,
+    };
+    let total = 0;
+    for (const row of rows) {
+      byStatus[row.status] = row.count;
+      total += row.count;
+    }
+
+    const industries = industryRows
+      .map((row) => row.value)
+      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    const sizeRanges = sizeRows
+      .map((row) => row.value)
+      .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+
+    return { total, byStatus, industries, sizeRanges };
   },
 
   /**

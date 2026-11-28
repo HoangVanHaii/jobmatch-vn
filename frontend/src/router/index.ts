@@ -166,7 +166,7 @@ const routes: RouteRecordRaw[] = [
       // Default → Dashboard (entry point của admin)
       { path: '', redirect: { name: 'admin-dashboard' } },
       { path: 'dashboard', name: 'admin-dashboard', component: () => import('@views/admin/DashboardView.vue') },
-      { path: 'dashboard2', name: 'admin-dashboard2', component: () => import('@views/admin/DashboardV2View.vue') },
+      { path: 'dashboard2', redirect: { name: 'admin-dashboard' } },
 
       // Người dùng — 1 route duy nhất sau khi merge CandidatesView/EmployersView
       // vào UsersListView. Trang này list mọi role, có filter bên trong.
@@ -174,6 +174,7 @@ const routes: RouteRecordRaw[] = [
 
       // Nội dung
       { path: 'jobs', name: 'admin-jobs', component: () => import('@views/admin/AllJobsView.vue') },
+      { path: 'applications', name: 'admin-applications', component: () => import('@views/admin/ApplicationsView.vue') }, // TODO: cần tạo GET /admin/applications
       { path: 'companies', name: 'admin-companies', component: () => import('@views/admin/CompaniesView.vue') },
       { path: 'reports', name: 'admin-reports', component: () => import('@views/admin/ReportsView.vue') },
 
@@ -187,6 +188,8 @@ const routes: RouteRecordRaw[] = [
       { path: 'payments', name: 'admin-payments', component: () => import('@views/admin/PaymentsView.vue') },
 
       // Hệ thống
+      { path: 'interviews', name: 'admin-interviews', component: () => import('@views/admin/InterviewsView.vue') }, // TODO: cần admin scope cho GET /interviews
+      { path: 'ai-scan', name: 'admin-ai-scan', component: () => import('@views/admin/AiScanView.vue') },          // TODO: review job bị ai_flagged
       { path: 'skills', name: 'admin-skills', component: () => import('@views/admin/SkillsView.vue') },
       { path: 'notifications', name: 'admin-notifications', component: () => import('@views/admin/NotificationsView.vue') },
       { path: 'settings', name: 'admin-settings', component: () => import('@views/admin/SettingsView.vue') },

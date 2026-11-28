@@ -26,6 +26,16 @@ export const companyController = {
     }
   },
 
+  /** GET /companies/admin-summary — status counts and filter facets for admins. */
+  adminSummary: async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await companyService.getAdminSummary();
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   /**
    * GET /companies/:id — chi tiết theo id.
    * Query tùy chọn `includeJobs=false` → service bỏ qua query jobs live

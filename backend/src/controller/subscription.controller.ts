@@ -107,6 +107,7 @@ export const subscriptionController = {
                     startedAt: s.startedAt.toISOString(),
                     expiresAt: s.expiresAt.toISOString(),
                     createdAt: s.createdAt.toISOString(),
+                    paidAt: s.paidAt?.toISOString() ?? null,
                 })),
                 pagination: {
                     page: filters.page,

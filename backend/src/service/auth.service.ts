@@ -1,8 +1,8 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import { db } from '../config/database';
-import { users, userProfiles } from '../db/schema';
-import { and, asc, desc, eq, ilike, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { oauthAccounts, users, userProfiles } from '../db/schema';
+import { and, asc, desc, eq, gte, ilike, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { AppError } from '../middleware/errorHandler';
 import { Profile, User } from '@/interface/user';
 
@@ -375,11 +375,13 @@ export const authService = {
                 email: true,
                 role: true,
                 status: true,
+                emailVerifiedAt: true,
+                lastLoginAt: true,
                 createdAt: true,
                 updatedAt: true,
                 deletedAt: true,
                 metadata: true,
-                passwordHash: false,
+                passwordHash: true,
             },
         });
 
@@ -390,13 +392,22 @@ export const authService = {
             columns: {
                 fullName: true,
                 avatarUrl: true,
+                phone: true,
             },
         });
+        const linkedProviders = await db.query.oauthAccounts.findMany({
+            where: eq(oauthAccounts.userId, userId),
+            columns: { provider: true, providerEmail: true },
+        });
+        const { passwordHash, ...safeUser } = user;
 
         return {
-            ...user,
+            ...safeUser,
             fullName: profile?.fullName,
             avatarUrl: profile?.avatarUrl,
+            phone: profile?.phone,
+            hasPassword: Boolean(passwordHash),
+            linkedProviders,
         } as User | null;
     },
     getUserByEmail: async (email: string): Promise<User | null> => {
@@ -439,6 +450,7 @@ export const authService = {
         role?: string;
         status?: string;
         sort?: 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'recently-active' | 'email';
+        createdWithin?: 'today' | '7d' | '30d';
     }): Promise<{ data: User[]; total: number }> => {
         // Luôn loại trừ user đã xoá mềm — admin chỉ quản lý active records.
         const conditions: SQL[] = [isNull(users.deletedAt)];
@@ -463,13 +475,38 @@ export const authService = {
             );
         }
 
+        if (params.createdWithin) {
+            const createdAfter = new Date();
+            if (params.createdWithin === 'today') {
+                createdAfter.setHours(0, 0, 0, 0);
+            } else {
+                createdAfter.setDate(createdAfter.getDate() - (params.createdWithin === '7d' ? 7 : 30));
+            }
+            conditions.push(gte(users.createdAt, createdAfter));
+        }
+
         // Sort
-        let orderBy;
+        let orderBy: SQL[];
         switch (params.sort) {
-            case 'oldest': orderBy = asc(users.createdAt); break;
-            case 'email': orderBy = asc(users.email); break;
+            case 'oldest':
+                orderBy = [asc(users.createdAt), asc(users.id)];
+                break;
+            case 'email':
+                orderBy = [asc(users.email), asc(users.id)];
+                break;
+            case 'name-asc':
+                orderBy = [sql`coalesce(${userProfiles.fullName}, ${users.email}) asc`, asc(users.id)];
+                break;
+            case 'name-desc':
+                orderBy = [sql`coalesce(${userProfiles.fullName}, ${users.email}) desc`, asc(users.id)];
+                break;
+            case 'recently-active':
+                orderBy = [sql`${users.lastLoginAt} desc nulls last`, desc(users.createdAt), asc(users.id)];
+                break;
             case 'newest':
-            default: orderBy = desc(users.createdAt); break;
+            default:
+                orderBy = [desc(users.createdAt), asc(users.id)];
+                break;
         }
 
         // Count total (cùng filter) để FE tính số trang chính xác.
@@ -486,6 +523,8 @@ export const authService = {
                 email: users.email,
                 role: users.role,
                 status: users.status,
+                emailVerifiedAt: users.emailVerifiedAt,
+                lastLoginAt: users.lastLoginAt,
                 // fullName từ user_profiles — thiếu cột này khiến FE admin
                 // (Users list / Subscription picker) hiển thị "Không tên".
                 fullName: userProfiles.fullName,
@@ -498,7 +537,7 @@ export const authService = {
             .from(users)
             .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
             .where(and(...conditions))
-            .orderBy(orderBy)
+            .orderBy(...orderBy)
             .offset(params.offset)
             .limit(params.limit);
 

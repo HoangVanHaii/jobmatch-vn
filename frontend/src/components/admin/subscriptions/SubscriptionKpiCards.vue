@@ -138,10 +138,10 @@ const trendBuckets = computed(() => {
   const arr = Array<number>(n).fill(0);
   const idxMap = monthIndexMap.value;
   for (const s of props.subs) {
-    if (s.status === 'pending' || s.status === 'cancelled') continue;
-    const key = dayjs(s.startedAt).format('YYYY-MM');
+    if (!s.paidAt) continue;
+    const key = dayjs(s.paidAt).format('YYYY-MM');
     const idx = idxMap.get(key);
-    if (idx !== undefined) arr[idx] += Number(s.priceVnd);
+    if (idx !== undefined) arr[idx] += Number(s.paidAmountVnd ?? 0);
   }
   return arr;
 });
@@ -158,7 +158,7 @@ const trendDelta = computed<number | null>(() => {
 });
 
 const trendSeries = computed(() => [
-  { name: 'Giá trị đăng ký', data: trendBuckets.value },
+  { name: 'Doanh thu thực nhận', data: trendBuckets.value },
 ]);
 
 const trendOptions = computed(() => ({
@@ -498,6 +498,9 @@ const miniBars = computed(() => {
             · {{ animInt(activeUsers) }} tài khoản đang chạy
           </span>
         </div>
+        <p class="mt-1 text-[11px] text-[#8298b8]">
+          Theo giá gói hiện tại, không phải tiền đã thu.
+        </p>
 
         <!-- Segmented progress bar -->
         <div class="mt-4 flex h-2.5 overflow-hidden rounded-full bg-slate-100 p-0.5 gap-0.5">

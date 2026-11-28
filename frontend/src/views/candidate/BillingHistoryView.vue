@@ -983,8 +983,8 @@ onMounted(() => {
                                             <div class="text-xs text-slate-500 mt-0.5 tabular-nums">{{ formatDate(s.expiresAt) }}</div>
                                         </td>
                                         <td class="py-3 pl-3 pr-5 sm:pr-6 text-right align-middle">
-                                            <span v-if="s.totalTokens > 0" class="text-sm font-medium text-slate-700 tabular-nums">
-                                                {{ s.totalTokens.toLocaleString('vi-VN') }}
+                                            <span v-if="(s.totalTokens ?? 0) > 0" class="text-sm font-medium text-slate-700 tabular-nums">
+                                                {{ (s.totalTokens ?? 0).toLocaleString('vi-VN') }}
                                             </span>
                                             <span v-else class="text-slate-300" aria-hidden="true">—</span>
                                         </td>
@@ -1063,7 +1063,7 @@ onMounted(() => {
                                     </span>
                                     <div class="text-xs text-slate-500 mt-1 tabular-nums">
                                         {{ formatPlanPrice(s.priceVnd) }}
-                                        <span> · {{ s.totalTokens > 0 ? `${s.totalTokens.toLocaleString('vi-VN')} tokens` : '—' }}</span>
+                                        <span> · {{ (s.totalTokens ?? 0) > 0 ? `${(s.totalTokens ?? 0).toLocaleString('vi-VN')} tokens` : '—' }}</span>
                                     </div>
                                 </div>
                             </li>
