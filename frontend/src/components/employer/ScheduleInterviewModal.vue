@@ -3,7 +3,7 @@
  * ScheduleInterviewModal — Lên lịch phỏng vấn bán tự động
  * Tự động tạo phòng họp Google Meet và đồng bộ Google Calendar
  */
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   Calendar,
   Video,
@@ -28,7 +28,7 @@ import { companyMemberApi } from '@/services/companyMember.api';
 import type { CompanyMember } from '@/types/companyMember';
 import { useAuthStore } from '@stores/auth';
 import { useToastStore } from '@stores/toast';
-import { extractErrorMessage } from '@/services/http';
+import { extractErrorCode, extractErrorMessage } from '@/services/http';
 
 dayjs.extend(isBetween);
 dayjs.extend(customParseFormat);
@@ -63,10 +63,19 @@ const customInterviewerEmail = ref('');
 const companyMembers = ref<CompanyMember[]>([]);
 const loadingMembers = ref(false);
 
+/** Ngày làm việc tiếp theo (bỏ qua Thứ 7 và Chủ nhật). */
+const getNextBusinessDay = (): string => {
+  let d = dayjs().add(1, 'day');
+  while (d.day() === 0 || d.day() === 6) {
+    d = d.add(1, 'day');
+  }
+  return d.format('YYYY-MM-DD');
+};
+
 // Form state
 const meetingFormat = ref<'online' | 'offline'>('online');
 const interviewType = ref<string>('technical');
-const scheduledDate = ref(dayjs().add(1, 'day').format('YYYY-MM-DD'));
+const scheduledDate = ref(getNextBusinessDay());
 const scheduledTime = ref('09:00');
 const durationMin = ref(60);
 const autoCreateMeet = ref(true);
@@ -170,6 +179,12 @@ const DURATION_OPTIONS = [
 
 const minDate = computed(() => dayjs().format('YYYY-MM-DD'));
 
+const isWeekendDate = computed<boolean>(() => {
+  if (!scheduledDate.value) return false;
+  const day = dayjs(scheduledDate.value).day();
+  return day === 0 || day === 6;
+});
+
 // Kiểm tra khung giờ đã chọn có bị trùng lịch bận không
 const isTimeBusy = (timeStr: string): boolean => {
   if (!busySlots.value.length) return false;
@@ -231,6 +246,29 @@ const handleCustomEmailChange = (): void => {
   }, 400);
 };
 
+const syncCalendarIfOpen = (): void => {
+  if (!props.open) return;
+  void loadCalendarStatus().then(() => {
+    void loadBusyTimes();
+  });
+};
+
+const onCalendarStorage = (event: StorageEvent): void => {
+  if (event.key === 'jobmatch_calendar_sync') {
+    syncCalendarIfOpen();
+  }
+};
+
+onMounted(() => {
+  window.addEventListener('focus', syncCalendarIfOpen);
+  window.addEventListener('storage', onCalendarStorage);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('focus', syncCalendarIfOpen);
+  window.removeEventListener('storage', onCalendarStorage);
+});
+
 watch(
   () => props.open,
   (isOpen) => {
@@ -262,6 +300,15 @@ const handleClose = (): void => {
 const handleSubmit = async (): Promise<void> => {
   if (!authStore.user?.id) {
     toast.push({ variant: 'error', title: 'Lỗi', body: 'Bạn chưa đăng nhập.' });
+    return;
+  }
+
+  if (isWeekendDate.value) {
+    toast.push({
+      variant: 'error',
+      title: 'Ngày không hợp lệ',
+      body: 'Không thể đặt lịch phỏng vấn vào Thứ 7 hoặc Chủ nhật.',
+    });
     return;
   }
 
@@ -364,6 +411,11 @@ const handleSubmit = async (): Promise<void> => {
     });
     emit('close');
   } catch (err) {
+    if (extractErrorCode(err) === 'GOOGLE_CALENDAR_EXPIRED') {
+      calendarStatus.value = { isConnected: false };
+      busySlots.value = [];
+      autoCreateMeet.value = false;
+    }
     toast.push({
       variant: 'error',
       title: 'Không thể tạo lịch phỏng vấn',
@@ -624,8 +676,14 @@ const handleSubmit = async (): Promise<void> => {
               v-model="scheduledDate"
               type="date"
               :min="minDate"
-              class="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs text-slate-800 focus:border-[#1769e8] focus:outline-hidden focus:ring-1 focus:ring-[#1769e8]"
+              class="w-full rounded-xl border px-3.5 py-2 text-xs text-slate-800 focus:outline-hidden focus:ring-1"
+              :class="isWeekendDate
+                ? 'border-red-400 bg-red-50/40 focus:border-red-500 focus:ring-red-500'
+                : 'border-slate-200 focus:border-[#1769e8] focus:ring-[#1769e8]'"
             />
+            <p v-if="isWeekendDate" class="mt-1 text-[11px] font-medium text-red-600">
+              Không thể đặt lịch vào Thứ 7 hoặc Chủ nhật. Vui lòng chọn Thứ 2 – Thứ 6.
+            </p>
           </div>
 
           <div>
@@ -743,8 +801,8 @@ const handleSubmit = async (): Promise<void> => {
 
         <button
           type="button"
-          class="inline-flex items-center gap-2 rounded-xl bg-[#1769e8] px-5 py-2 text-xs font-medium text-white hover:bg-blue-700 shadow-sm transition cursor-pointer disabled:opacity-60"
-          :disabled="submitting"
+          class="inline-flex items-center gap-2 rounded-xl bg-[#1769e8] px-5 py-2 text-xs font-medium text-white hover:bg-blue-700 shadow-sm transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+          :disabled="submitting || isWeekendDate"
           @click="handleSubmit"
         >
           <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />

@@ -569,15 +569,17 @@ const awaitingTestId = ref<string | null>(null);
 const loadAiTestData = async (): Promise<void> => {
   const detail = detailData.value;
   if (!detail?.jobId) return;
-  try {
-    const [testsRes, assignRes] = await Promise.all([
-      aiTestApi.listForJob(detail.jobId),
-      aiTestApi.listAssignments(detail.id),
-    ]);
-    jobTests.value = testsRes.data.data;
-    assignments.value = assignRes.data.data;
-  } catch {
-    // best-effort
+  const [testsRes, assignRes] = await Promise.allSettled([
+    aiTestApi.listForJob(detail.jobId),
+    aiTestApi.listAssignments(detail.id),
+  ]);
+  // Tránh race condition nếu user đã chuyển sang application khác trong lúc chờ
+  if (detailData.value?.id !== detail.id) return;
+  if (testsRes.status === 'fulfilled') {
+    jobTests.value = testsRes.value.data.data;
+  }
+  if (assignRes.status === 'fulfilled') {
+    assignments.value = assignRes.value.data.data;
   }
 };
 
@@ -587,9 +589,12 @@ const isScreeningOrLater = computed(() => {
 });
 
 watch(
-  [() => detailData.value?.jobId, isScreeningOrLater],
-  ([jobId, showTest]) => {
-    if (jobId && showTest) void loadAiTestData();
+  [() => detailData.value?.id, () => detailData.value?.jobId, isScreeningOrLater],
+  ([appId, jobId, showTest]) => {
+    assignments.value = [];
+    if (appId && jobId && showTest) {
+      void loadAiTestData();
+    }
   },
   { immediate: true },
 );
@@ -684,10 +689,36 @@ const startTest = async (type: AiTestType): Promise<void> => {
   }
 };
 
+const hasActiveAssignmentForReviewTest = computed<boolean>(() => {
+  const t = reviewTest.value;
+  if (!t) return false;
+  return assignments.value.some(
+    (a) => a.testId === t.id && (a.status === 'sent' || a.status === 'in_progress'),
+  );
+});
+
+const assignTestDisabledReason = computed<string>(() => {
+  if (props.application?.status !== 'screening') {
+    return 'Chỉ có thể gửi bài test khi đơn ở trạng thái Sàng lọc';
+  }
+  if (hasActiveAssignmentForReviewTest.value) {
+    return 'Đã có bài test đang chờ ứng viên làm';
+  }
+  return '';
+});
+
 const assignTestToCandidate = async (): Promise<void> => {
   const detail = detailData.value;
   const test = reviewTest.value;
-  if (!detail || !test || assigningTest.value || props.application?.status !== 'screening') return;
+  if (
+    !detail ||
+    !test ||
+    assigningTest.value ||
+    props.application?.status !== 'screening' ||
+    hasActiveAssignmentForReviewTest.value
+  ) {
+    return;
+  }
   assigningTest.value = true;
   try {
     await aiTestApi.assign(detail.id, test.id);
@@ -2093,7 +2124,8 @@ defineExpose({
       :test="reviewTest"
       :loading="aiTestReviewLoading"
       :assigning="assigningTest"
-      :can-assign="application?.status === 'screening'"
+      :can-assign="application?.status === 'screening' && !hasActiveAssignmentForReviewTest"
+      :assign-disabled-reason="assignTestDisabledReason"
       @close="reviewOpen = false"
       @assign="assignTestToCandidate"
     />

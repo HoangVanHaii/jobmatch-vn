@@ -369,6 +369,11 @@ export const interviewService = {
    * 3. Notify candidate (best-effort).
    */
   create: async (body: CreateInterviewBody, hrId: string, hrRole: 'employer' | 'admin'): Promise<{ id: string; status: string; meetingLink?: string | null }> => {
+    const vnDay = new Date(new Date(body.scheduledAt).getTime() + 7 * 60 * 60 * 1000).getUTCDay();
+    if (vnDay === 0 || vnDay === 6) {
+      throw new AppError(400, 'WEEKEND_NOT_ALLOWED', 'Không thể đặt lịch phỏng vấn vào Thứ 7 hoặc Chủ nhật.');
+    }
+
     const { candidateId, candidateEmail, candidateName, jobTitle, companyName } = await assertApplicationBelongsToHR(body.applicationId, hrId, hrRole);
 
     // Không cho phép đặt trùng interviewType đã từng tổ chức cho application này

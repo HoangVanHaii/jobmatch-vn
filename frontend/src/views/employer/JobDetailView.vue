@@ -390,6 +390,15 @@ const isOwner = computed(() => {
   return currentUserMember.value?.role === 'owner' && currentUserMember.value?.status === 'active';
 });
 
+const canEditJob = computed<boolean>(() => {
+  const j = job.value;
+  const user = auth.user;
+  if (!j || !user) return false;
+  if (user.role === 'admin' || isOwner.value) return true;
+  const effectiveAssigneeId = j.assignedTo || j.postedBy;
+  return effectiveAssigneeId === user.id;
+});
+
 const assignedUser = computed(() => {
   const j = job.value;
   if (!j) return null;
@@ -941,7 +950,7 @@ const goBack = (): void => {
 };
 
 const onEdit = (): void => {
-  if (!job.value) return;
+  if (!job.value || !canEditJob.value) return;
   showMoreActions.value = false;
   hasOpenedEdit.value = true;
   editOpen.value = true;
@@ -953,7 +962,7 @@ const onEditSaved = async (): Promise<void> => {
 };
 
 const onDelete = (): void => {
-  if (!job.value) return;
+  if (!job.value || !canEditJob.value) return;
   showMoreActions.value = false;
   hasOpenedDelete.value = true;
   deleteOpen.value = true;
@@ -982,7 +991,7 @@ const confirmDelete = async (): Promise<void> => {
 };
 
 const onReopen = (): void => {
-  if (!job.value) return;
+  if (!job.value || !canEditJob.value) return;
   showMoreActions.value = false;
   hasOpenedReopen.value = true;
   reopenOpen.value = true;
@@ -1044,7 +1053,7 @@ const onUpgradeSuccess = async (): Promise<void> => {
 };
 
 const onSubmitForScan = async (): Promise<void> => {
-  if (!job.value || actionPending.value || job.value.status === 'ai_scanning') return;
+  if (!job.value || !canEditJob.value || actionPending.value || job.value.status === 'ai_scanning') return;
   showMoreActions.value = false;
   actionPending.value = true;
 
@@ -1380,7 +1389,7 @@ const fetchJobTests = async (): Promise<void> => {
 
 const handleGenerateTest = async (type: AiTestType): Promise<void> => {
   const targetJobId = resolvedJobId.value;
-  if (!targetJobId || generatingTestType.value) return;
+  if (!targetJobId || !canEditJob.value || generatingTestType.value) return;
   generatingTestType.value = type;
   try {
     const { data } = await aiTestApi.generate(targetJobId, type);
@@ -1424,6 +1433,7 @@ const openReviewTest = async (testId: string): Promise<void> => {
 };
 
 const requestRegenerateTest = (testItem: AiTestSummary): void => {
+  if (!canEditJob.value) return;
   if (testItem.status === 'failed') {
     void handleRegenerateTest(testItem);
     return;
@@ -1770,9 +1780,10 @@ useSocket('ai-test:ready', (payload: any) => {
                   v-if="job.status !== 'closed'"
                   type="button"
                   @click="onSubmitForScan"
-                  :disabled="actionPending || job.status === 'ai_scanning'"
+                  :disabled="actionPending || job.status === 'ai_scanning' || !canEditJob"
+                  :title="!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể gửi duyệt AI' : undefined"
                   class="w-full px-3 py-1.5 text-left flex items-center gap-2 transition"
-                  :class="job.status === 'ai_scanning' ? 'text-gray-400 bg-gray-50 cursor-not-allowed opacity-60' : 'text-gray-700 hover:bg-gray-50 cursor-pointer'"
+                  :class="(job.status === 'ai_scanning' || !canEditJob) ? 'text-gray-400 bg-gray-50 cursor-not-allowed opacity-60' : 'text-gray-700 hover:bg-gray-50 cursor-pointer'"
                 >
                   <Loader2 v-if="job.status === 'ai_scanning'" class="w-3.5 h-3.5 animate-spin text-amber-500" />
                   <Send v-else-if="job.status === 'draft'" class="w-3.5 h-3.5 text-[#5b4eea]" />
@@ -1795,9 +1806,12 @@ useSocket('ai-test:ready', (payload: any) => {
                   v-if="job.status === 'closed'"
                   type="button"
                   @click="onReopen"
-                  class="w-full px-3 py-1.5 text-left text-emerald-600 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer border-t border-gray-100 font-semibold"
+                  :disabled="!canEditJob"
+                  :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể mở lại' : undefined"
+                  class="w-full px-3 py-1.5 text-left flex items-center gap-2 border-t border-gray-100 font-semibold"
+                  :class="canEditJob ? 'text-emerald-600 hover:bg-emerald-50 cursor-pointer' : 'text-gray-400 bg-gray-50 cursor-not-allowed opacity-60'"
                 >
-                  <RotateCcw class="w-3.5 h-3.5 text-emerald-600" />
+                  <RotateCcw class="w-3.5 h-3.5" :class="canEditJob ? 'text-emerald-600' : 'text-gray-300'" />
                   <span>Mở lại job</span>
                 </button>
 
@@ -1806,9 +1820,12 @@ useSocket('ai-test:ready', (payload: any) => {
                   v-else
                   type="button"
                   @click="onDelete"
-                  class="w-full px-3 py-1.5 text-left text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer border-t border-gray-100"
+                  :disabled="!canEditJob"
+                  :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể đóng tin' : undefined"
+                  class="w-full px-3 py-1.5 text-left flex items-center gap-2 border-t border-gray-100"
+                  :class="canEditJob ? 'text-red-600 hover:bg-red-50 cursor-pointer' : 'text-gray-400 bg-gray-50 cursor-not-allowed opacity-60'"
                 >
-                  <Trash2 class="w-3.5 h-3.5 text-red-500" />
+                  <Trash2 class="w-3.5 h-3.5" :class="canEditJob ? 'text-red-500' : 'text-gray-300'" />
                   <span>Đóng job</span>
                 </button>
               </div>
@@ -1823,16 +1840,16 @@ useSocket('ai-test:ready', (payload: any) => {
               <Share2 class="h-3.5 w-3.5" />
             </button>
 
-            <!-- Nút Edit Job (disabled khi AI đang quét) -->
+            <!-- Nút Edit Job (disabled khi AI đang quét hoặc không có quyền sửa) -->
             <button
               type="button"
               @click="onEdit"
-              :disabled="job.status === 'ai_scanning'"
+              :disabled="job.status === 'ai_scanning' || !canEditJob"
               class="h-7 px-2.5 rounded-lg border border-gray-200 bg-white flex items-center gap-1.5 text-xs font-semibold text-gray-700 transition-colors shadow-2xs ml-0.5"
-              :class="job.status === 'ai_scanning' ? 'opacity-50 cursor-not-allowed bg-gray-50 text-gray-400' : 'hover:bg-gray-50 hover:text-gray-900 cursor-pointer'"
-              :title="job.status === 'ai_scanning' ? 'Không thể chỉnh sửa khi AI đang quét nội dung' : 'Edit Job'"
+              :class="(job.status === 'ai_scanning' || !canEditJob) ? 'opacity-50 cursor-not-allowed bg-gray-50 text-gray-400' : 'hover:bg-gray-50 hover:text-gray-900 cursor-pointer'"
+              :title="job.status === 'ai_scanning' ? 'Không thể chỉnh sửa khi AI đang quét nội dung' : (!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể chỉnh sửa' : 'Edit Job')"
             >
-              <Pencil class="h-3 w-3 text-gray-500" />
+              <Pencil class="h-3 w-3" :class="(job.status === 'ai_scanning' || !canEditJob) ? 'text-gray-300' : 'text-gray-500'" />
               <span>Edit Job</span>
             </button>
 
@@ -1841,9 +1858,9 @@ useSocket('ai-test:ready', (payload: any) => {
               v-if="job.status === 'draft'"
               type="button"
               @click="onSubmitForScan"
-              :disabled="actionPending"
+              :disabled="actionPending || !canEditJob"
               class="h-7 px-3 rounded-lg bg-[#5b4eea] hover:bg-[#4e42d6] text-white flex items-center gap-1.5 text-xs font-semibold transition-colors shadow-2xs ml-0.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              title="Đăng tin - Gửi AI kiểm duyệt nội dung để công khai"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể gửi duyệt AI' : 'Đăng tin - Gửi AI kiểm duyệt nội dung để công khai'"
             >
               <Loader2 v-if="actionPending" class="h-3 w-3 animate-spin" />
               <Send v-else class="h-3 w-3" />
@@ -1867,9 +1884,9 @@ useSocket('ai-test:ready', (payload: any) => {
               v-else-if="job.status === 'ai_flagged'"
               type="button"
               @click="onSubmitForScan"
-              :disabled="actionPending"
+              :disabled="actionPending || !canEditJob"
               class="h-7 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5 text-xs font-semibold transition-colors shadow-2xs ml-0.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              title="Gửi duyệt lại AI sau khi chỉnh sửa"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể gửi duyệt AI' : 'Gửi duyệt lại AI sau khi chỉnh sửa'"
             >
               <Loader2 v-if="actionPending" class="h-3 w-3 animate-spin" />
               <RotateCcw v-else class="h-3 w-3" />
@@ -1881,10 +1898,14 @@ useSocket('ai-test:ready', (payload: any) => {
               v-else-if="job.status === 'closed'"
               type="button"
               @click="onReopen"
-              class="h-7 px-2.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 flex items-center gap-1.5 text-xs font-semibold text-emerald-700 transition-colors shadow-2xs ml-0.5 cursor-pointer"
-              title="Mở lại tin tuyển dụng"
+              :disabled="!canEditJob"
+              class="h-7 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-semibold transition-colors shadow-2xs ml-0.5"
+              :class="canEditJob
+                ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 cursor-pointer'
+                : 'border-gray-200 bg-gray-50 text-gray-400 opacity-50 cursor-not-allowed'"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể mở lại' : 'Mở lại tin tuyển dụng'"
             >
-              <RotateCcw class="h-3 w-3 text-emerald-600" />
+              <RotateCcw class="h-3 w-3" :class="canEditJob ? 'text-emerald-600' : 'text-gray-300'" />
               <span>Mở lại job</span>
             </button>
           </div>
@@ -2147,10 +2168,14 @@ useSocket('ai-test:ready', (payload: any) => {
                 <button
                   type="button"
                   @click="onSubmitForScan"
-                  :disabled="actionPending || job.status === 'ai_scanning'"
+                  :disabled="actionPending || job.status === 'ai_scanning' || !canEditJob"
                   class="px-2.5 py-1 rounded-md text-[11px] font-semibold transition flex items-center gap-1 shadow-2xs"
-                  :class="job.status === 'ai_scanning' ? 'text-amber-700 bg-amber-50 border border-amber-200 opacity-80 cursor-not-allowed select-none' : 'text-[#5b4eea] bg-[#5b4eea]/10 hover:bg-[#5b4eea]/20 cursor-pointer disabled:opacity-50'"
-                  :title="job.status === 'ai_scanning' ? 'AI đang trong quá trình quét, vui lòng đợi' : 'Gửi AI kiểm duyệt lại toàn bộ nội dung'"
+                  :class="job.status === 'ai_scanning'
+                    ? 'text-amber-700 bg-amber-50 border border-amber-200 opacity-80 cursor-not-allowed select-none'
+                    : (!canEditJob
+                      ? 'text-gray-400 bg-gray-100 opacity-60 cursor-not-allowed'
+                      : 'text-[#5b4eea] bg-[#5b4eea]/10 hover:bg-[#5b4eea]/20 cursor-pointer disabled:opacity-50')"
+                  :title="job.status === 'ai_scanning' ? 'AI đang trong quá trình quét, vui lòng đợi' : (!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể gửi duyệt AI' : 'Gửi AI kiểm duyệt lại toàn bộ nội dung')"
                 >
                   <RotateCcw class="w-3 h-3" :class="{ 'animate-spin': actionPending || job.status === 'ai_scanning' }" />
                   <span>{{ job.status === 'ai_scanning' ? 'Đang quét...' : 'Quét lại' }}</span>
@@ -2359,9 +2384,12 @@ useSocket('ai-test:ready', (payload: any) => {
                   v-if="job.status !== 'closed'"
                   type="button"
                   @click="onSubmitForScan"
-                  :disabled="actionPending || job.status === 'ai_scanning'"
+                  :disabled="actionPending || job.status === 'ai_scanning' || !canEditJob"
+                  :title="!canEditJob ? 'Chỉ chủ công ty hoặc chủ sở hữu bài đăng mới có thể gửi duyệt AI' : undefined"
                   class="px-3 py-1.5 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 shadow-2xs"
-                  :class="job.status === 'ai_scanning' ? 'bg-amber-50 border border-amber-200 text-amber-700 opacity-80 cursor-not-allowed select-none' : 'bg-[#5b4eea] text-white hover:bg-[#4e42d6] cursor-pointer disabled:opacity-50'"
+                  :class="job.status === 'ai_scanning'
+                    ? 'bg-amber-50 border border-amber-200 text-amber-700 opacity-80 cursor-not-allowed select-none'
+                    : 'bg-[#5b4eea] text-white hover:bg-[#4e42d6] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'"
                 >
                   <Loader2 v-if="actionPending || job.status === 'ai_scanning'" class="w-3.5 h-3.5 animate-spin text-amber-600" />
                   <Send v-else-if="job.status === 'draft'" class="w-3.5 h-3.5" />
@@ -3153,8 +3181,9 @@ useSocket('ai-test:ready', (payload: any) => {
             <!-- Nút Tạo đề IQ -->
             <button
               type="button"
-              :disabled="generatingTestType !== null || testLoading"
-              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-purple-200 bg-purple-50 text-purple-700 text-xs font-semibold hover:bg-purple-100 transition shadow-2xs disabled:opacity-50 cursor-pointer"
+              :disabled="generatingTestType !== null || testLoading || !canEditJob"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể tạo đề kiểm tra' : undefined"
+              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-purple-200 bg-purple-50 text-purple-700 text-xs font-semibold hover:bg-purple-100 transition shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               @click="handleGenerateTest('iq')"
             >
               <Loader2 v-if="generatingTestType === 'iq'" class="h-3.5 w-3.5 animate-spin" />
@@ -3165,8 +3194,9 @@ useSocket('ai-test:ready', (payload: any) => {
             <!-- Nút Tạo đề Tiếng Anh -->
             <button
               type="button"
-              :disabled="generatingTestType !== null || testLoading"
-              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 transition shadow-2xs disabled:opacity-50 cursor-pointer"
+              :disabled="generatingTestType !== null || testLoading || !canEditJob"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể tạo đề kiểm tra' : undefined"
+              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 transition shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               @click="handleGenerateTest('english')"
             >
               <Loader2 v-if="generatingTestType === 'english'" class="h-3.5 w-3.5 animate-spin" />
@@ -3242,8 +3272,9 @@ useSocket('ai-test:ready', (payload: any) => {
           <div class="flex items-center justify-center gap-3 flex-wrap">
             <button
               type="button"
-              :disabled="generatingTestType !== null || testLoading"
-              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#5b4eea] text-white text-xs font-semibold hover:bg-[#4a3fd6] transition shadow-xs disabled:opacity-50 cursor-pointer"
+              :disabled="generatingTestType !== null || testLoading || !canEditJob"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể tạo đề kiểm tra' : undefined"
+              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#5b4eea] text-white text-xs font-semibold hover:bg-[#4a3fd6] transition shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               @click="handleGenerateTest('iq')"
             >
               <Loader2 v-if="generatingTestType === 'iq'" class="h-4 w-4 animate-spin" />
@@ -3253,8 +3284,9 @@ useSocket('ai-test:ready', (payload: any) => {
 
             <button
               type="button"
-              :disabled="generatingTestType !== null || testLoading"
-              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-semibold hover:bg-gray-50 transition shadow-2xs disabled:opacity-50 cursor-pointer"
+              :disabled="generatingTestType !== null || testLoading || !canEditJob"
+              :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể tạo đề kiểm tra' : undefined"
+              class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-gray-700 text-xs font-semibold hover:bg-gray-50 transition shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               @click="handleGenerateTest('english')"
             >
               <Loader2 v-if="generatingTestType === 'english'" class="h-4 w-4 animate-spin" />
@@ -3366,10 +3398,10 @@ useSocket('ai-test:ready', (payload: any) => {
                 <button
                   v-if="t.status === 'ready' || t.status === 'failed'"
                   type="button"
-                  :disabled="regeneratingTestId === t.id || generatingTestType !== null"
-                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50"
+                  :disabled="regeneratingTestId === t.id || generatingTestType !== null || !canEditJob"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   :class="t.status === 'failed' ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100' : ''"
-                  :title="t.status === 'failed' ? 'Thử tạo lại đề thi này' : 'Dùng AI để sinh lại bộ câu hỏi mới'"
+                  :title="!canEditJob ? 'Chỉ chủ công ty hoặc người phụ trách tin mới có thể tạo lại đề' : (t.status === 'failed' ? 'Thử tạo lại đề thi này' : 'Dùng AI để sinh lại bộ câu hỏi mới')"
                   @click="requestRegenerateTest(t)"
                 >
                   <Loader2 v-if="regeneratingTestId === t.id" class="h-3.5 w-3.5 animate-spin" />

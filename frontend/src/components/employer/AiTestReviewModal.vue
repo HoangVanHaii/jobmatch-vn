@@ -20,9 +20,11 @@ const props = withDefaults(
     loading?: boolean
     assigning?: boolean
     canAssign?: boolean
+    assignDisabledReason?: string
   }>(),
   {
     canAssign: true,
+    assignDisabledReason: 'Chỉ có thể gửi bài test khi đơn ở trạng thái Sàng lọc',
   },
 )
 
@@ -75,7 +77,7 @@ const testTypeLabel = computed(() =>
                 type="button"
                 :disabled="assigning || !test || test.status !== 'ready' || !canAssign"
                 class="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#5b4eea] px-3.5 text-[12px] font-medium text-white shadow-sm transition-colors hover:bg-[#4a3ed1] disabled:cursor-not-allowed disabled:opacity-50"
-                :title="canAssign ? 'Gửi link bài test qua email cho ứng viên' : 'Chỉ có thể gửi bài test khi đơn ở trạng thái Sàng lọc'"
+                :title="canAssign ? 'Gửi link bài test qua email cho ứng viên' : assignDisabledReason"
                 @click="emit('assign')"
               >
                 <Loader2 v-if="assigning" :size="12" class="animate-spin" />

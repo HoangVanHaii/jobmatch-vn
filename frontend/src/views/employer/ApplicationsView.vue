@@ -82,6 +82,7 @@ const selectedJobId = ref('');
 // (list job 1 company nhỏ, load 1 lần — không gọi API mỗi keystroke).
 const jobKeyword = ref('');
 const jobSelectOpen = ref(false);
+const isFilteringJobs = ref(false);
 const jobSelectRoot = ref<HTMLElement | null>(null);
 
 const loadJobNames = async (): Promise<void> => {
@@ -99,11 +100,13 @@ const switchScopeTab = (scope: 'company' | 'me'): void => {
   // Reset filter job khi đổi tab
   selectedJobId.value = '';
   jobKeyword.value = '';
+  isFilteringJobs.value = false;
   void loadJobNames();
   void fetchPage(1);
 };
 
 const filteredJobOptions = computed(() => {
+  if (!isFilteringJobs.value) return jobOptions.value;
   const kw = jobKeyword.value.trim().toLowerCase();
   if (!kw) return jobOptions.value;
   return jobOptions.value.filter((j) => j.title.toLowerCase().includes(kw));
@@ -137,6 +140,7 @@ const pickJob = (id: string): void => {
   selectedJobId.value = id;
   const job = jobOptions.value.find((j) => j.id === id);
   jobKeyword.value = job?.title ?? '';
+  isFilteringJobs.value = false;
   jobSelectOpen.value = false;
   void fetchPage(1);
 };
@@ -180,7 +184,9 @@ const jobSelectInput = ref<HTMLInputElement | null>(null);
 const toggleJobSelect = (): void => {
   if (jobSelectOpen.value) {
     jobSelectOpen.value = false;
+    isFilteringJobs.value = false;
   } else {
+    isFilteringJobs.value = false;
     jobSelectOpen.value = true;
     jobSelectInput.value?.focus();
   }
@@ -191,6 +197,7 @@ const onDocClick = (e: MouseEvent): void => {
   const target = e.target as Node;
   if (jobSelectRoot.value && !jobSelectRoot.value.contains(target)) {
     jobSelectOpen.value = false;
+    isFilteringJobs.value = false;
   }
   if (statusSelectRoot.value && !statusSelectRoot.value.contains(target)) {
     statusSelectOpen.value = false;
@@ -647,9 +654,9 @@ onUnmounted(() => {
                   maxlength="100"
                   class="w-full cursor-pointer bg-transparent text-[#334155] placeholder-[#a0acbc] outline-none border-none outline-0 text-[12px] focus:ring-0"
                   aria-label="Lọc theo công việc"
-                  @focus="jobSelectOpen = true"
-                  @input="jobSelectOpen = true"
-                  @keydown.esc="jobSelectOpen = false"
+                  @focus="isFilteringJobs = false; jobSelectOpen = true"
+                  @input="isFilteringJobs = true; jobSelectOpen = true"
+                  @keydown.esc="isFilteringJobs = false; jobSelectOpen = false"
                 />
                 <ChevronDown
                   class="h-3.5 w-3.5 shrink-0 cursor-pointer text-[#a0acbc] transition hover:text-[#334155]"
